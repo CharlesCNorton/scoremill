@@ -112,7 +112,11 @@ def render_scores(src_dir, log=lambda s: None, force=False):
         return {os.path.basename(p): os.path.getmtime(p)
                 for p in glob.glob(os.path.join(src_dir, "*.mid"))}
 
-    scripts = sorted(glob.glob(os.path.join(src_dir, "*.py")))
+    skip = {"scoremill.py", "jukebox.py", "mcp_server.py", "setup.py"} \
+        if os.path.abspath(src_dir) == os.path.abspath(HERE) else set()
+    scripts = [s for s in sorted(glob.glob(os.path.join(src_dir, "*.py")))
+               if not os.path.basename(s).startswith("_")
+               and os.path.basename(s) not in skip]
     names = {os.path.basename(s) for s in scripts}
     stamps = {k: v for k, v in stamps.items() if k in names}
     for script in scripts:
@@ -407,7 +411,7 @@ class Player:
         self.on_lost = on_lost
         self.tempo_pct = 100
         self.volume = 100
-        self.voice = 0
+        self.voice = None
         self._thread = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -441,6 +445,11 @@ class Player:
                                     control=7, value=self.volume))
 
     def set_voice(self, program):
+        """Override melodic channels with GM `program`, or pass None to
+        let each score's own program_change events speak."""
+        if program is None:
+            self.voice = None
+            return
         self.voice = max(0, min(127, int(program)))
         for ch in range(16):
             if ch == 9:
@@ -485,7 +494,13 @@ class Player:
             self.now = None
             return
         self.set_volume(self.volume)
-        self.set_voice(self.voice)
+        if self.voice is not None:
+            self.set_voice(self.voice)
+        else:
+            for ch in range(16):
+                if ch != 9:
+                    self._send(mido.Message("program_change", channel=ch,
+                                            program=0))
         lost = False
         # Each message is due a score interval after the one before it
         # was due, not after it was sent, so the time spent sending and
@@ -507,8 +522,8 @@ class Player:
                     break
                 if msg.is_meta:
                     continue
-                if msg.type == "program_change":
-                    continue                      # our voice override wins
+                if msg.type == "program_change" and self.voice is not None:
+                    continue                      # explicit voice override wins
                 self._send(msg)
                 if getattr(self.out, "lost", False):
                     lost = True                   # the forwarder let us go
@@ -569,6 +584,7 @@ GREEN, RED, YELLOW = "#4ecca3", "#e94560", "#ffd700"
 
 # General-MIDI voices offered in the Voice picker (program, label).
 VOICES = [
+    (None, "Score Default"),
     (0, "Grand Piano"), (1, "Bright Piano"), (2, "Electric Grand"),
     (4, "Electric Piano 1"), (5, "Electric Piano 2"), (6, "Harpsichord"),
     (7, "Clavinet"), (8, "Celesta"), (10, "Music Box"), (11, "Vibraphone"),
@@ -623,7 +639,7 @@ class ScoremillJukebox:
         self.count = tk.StringVar(value="")
         self.tempo = tk.IntVar(value=100)
         self.volume = tk.IntVar(value=100)
-        self.voice = tk.StringVar(value="Grand Piano")
+        self.voice = tk.StringVar(value="Score Default")
         self.autoplay = tk.BooleanVar(value=False)
         self.loop = tk.BooleanVar(value=False)
         self._tempo_job = self._vol_job = None
@@ -1055,7 +1071,7 @@ class ScoremillJukebox:
 
     def _voice_program(self):
         name = self.voice.get()
-        return next((prog for prog, n in VOICES if n == name), 0)
+        return next((prog for prog, n in VOICES if n == name), None)
 
     def _on_voice(self, _e=None):
         if self.player:

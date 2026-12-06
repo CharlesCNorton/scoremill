@@ -50,17 +50,6 @@ def octaves(frag, up=False):
     return double(frag, 7 if up else -7)
 
 
-def join(items):
-    return " | ".join(items) + " |"
-
-
-def dyn(items, marks):
-    items = list(items)
-    for i, tok in marks.items():
-        items[i] = tok + " " + items[i]
-    return items
-
-
 def pairs(h):
     return list(zip(h[0::2], h[1::2]))
 
@@ -100,9 +89,11 @@ K.pedal("half")
 
 # ── FIRST THEME ──
 A1 = s.section("T1")
-A1.voice("rh").bars(join(dyn([chords_over(m, *h) for m, h in zip(T1, pairs(T1H))],
-                             {0: "!f", 2: "cresc", 4: "!ff", 6: "dim", 7: "!f",
-                              10: "cresc", 12: "!ff", 14: "dim", 15: "!mf"})))
+A1.voice("rh").bars(
+    [chords_over(m, *h) for m, h in zip(T1, pairs(T1H))],
+    dynamics={1: "!f", 3: "cresc", 5: "!ff", 7: "dim", 8: "!f",
+              11: "cresc", 13: "!ff", 15: "dim", 16: "!mf"},
+)
 A1.voice("lh", vel=58).harmony(" ".join(T1H), slots="half", octave=2,
                                pattern=ARP, unit=1 / 3)
 A1.pedal("half")
@@ -123,9 +114,10 @@ s.ritardando("BELLS", 3, 5, 76)
 
 # ── SECOND THEME, C major ──
 S2 = s.section("T2", key="C")
-S2.voice("song").bars(join(dyn(T2, {0: "!p", 8: "cresc", 11: "!mf",
-                                    12: "dim", 15: "!p"})))
-S2.voice("alto").bars("(rw |)*8 !pp " + join(ALTO))
+S2.voice("song").bars(T2, dynamics={
+    1: "!p", 9: "cresc", 12: "!mf", 13: "dim", 16: "!p",
+})
+S2.voice("alto").bars(["rw"] * 8 + ALTO, dynamics={9: "!pp"})
 S2.voice("lh", vel=32).harmony(" ".join(T2H), slots="half", octave=2,
                                pattern=ARP, unit=1 / 3)
 S2.pedal("half")
@@ -160,9 +152,10 @@ bells = ["[d#5 f#5 an5 d#6]h> [dn5 fn5 g#5 dn6]h>",
          "[bn4 dn5 fn5 bn5]h> [a#4 dn5 fn5 a#5]h>",
          "[an4 cn5 en5 an5]h> [g#4 bn4 dn5 en5 g#5]h>^"]
 hammer = "{[bn4 dn5 en5 g#5] [bn4 dn5 en5 g#5] [bn4 dn5 en5 g#5]}q*4"
-D.voice("rh").bars(join(dyn(seq + bells + [hammer] * 4,
-                            {0: "!f", 2: "cresc", 6: "!ff", 8: "!fff",
-                             12: "!f", 13: "cresc", 15: "!fff"})))
+D.voice("rh").bars(seq + bells + [hammer] * 4, dynamics={
+    1: "!f", 3: "cresc", 7: "!ff", 9: "!fff", 13: "!f", 14: "cresc",
+    16: "!fff",
+})
 dev = D.voice("lh", vel=60)
 dev.harmony(" ".join(h for _n, h in units), slots="half", octave=2,
             pattern=ARP, unit=1 / 3)
@@ -180,9 +173,10 @@ s.ritardando("DEV", 13, 17, 120)
 
 # ── RECAPITULATION ──
 R1 = s.section("RECAP1")
-R1.voice("rh").bars(join(dyn(
+R1.voice("rh").bars(
     [chords_over(m, *h, full=True) for m, h in zip(T1[:8], pairs(T1H[:16]))],
-    {0: "!ff", 6: "dim", 7: "!f"})))
+    dynamics={1: "!ff", 7: "dim", 8: "!f"},
+)
 R1.voice("lh", vel=66).harmony(" ".join(T1H[:16]), slots="half", octave=2,
                                pattern=ARP, unit=1 / 3)
 R1.pedal("half")
@@ -194,11 +188,11 @@ T2H_A = ["A", "A/G#", "F#m", "F#m/E", "D", "Bm7", "E7sus4", "E7", "A/C#", "A",
          "A/E", "F#7", "Bm", "Bm/A", "E7/G#", "E7", "A/C#", "D", "A/E", "E7",
          "A", "A"]
 R2 = s.section("RECAP2", key="A")
-R2.voice("song").bars(join(dyn([octaves(m, up=True) for m in T2A],
-                               {0: "!f", 8: "cresc", 11: "!ff", 12: "dim",
-                                15: "!f"})))
-R2.voice("alto").bars("(rw |)*8 !mf " + join(transpose(a, -3, key="C")
-                                              for a in ALTO))
+R2.voice("song").bars([octaves(m, up=True) for m in T2A], dynamics={
+    1: "!f", 9: "cresc", 12: "!ff", 13: "dim", 16: "!f",
+})
+R2.voice("alto").bars(["rw"] * 8 + [transpose(a, -3, key="C") for a in ALTO],
+                      dynamics={9: "!mf"})
 R2.voice("lh", vel=54).harmony(" ".join(T2H_A), slots="half", octave=2,
                                pattern="0 1 2 3 2 1", unit=1 / 3)
 R2.pedal("half")

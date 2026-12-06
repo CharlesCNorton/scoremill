@@ -26,10 +26,6 @@ def ripple(t):
     return " ".join(p + "s" for p in seq)
 
 
-def bars(items):
-    return " | ".join(items) + " |"
-
-
 s = Song(tempo=176, time="3/4", key="Fm", humanize=1, expressive=True)
 
 # ── INTRO ──
@@ -67,30 +63,26 @@ HARM = [  # (bass, variation bass octave, chord)
     ("c2", "[c2 c3]", "en3 g3 bb3"), ("f2", "[f1 f2]", "f3 ab3 c4"),
 ]
 theme = s.section("THEME")
-mel = list(MELODY)
-mel[0] = "!mp " + mel[0]
-mel[8] = "cresc " + mel[8]
-mel[11] = "!mf " + mel[11]
-mel[12] = "dim " + mel[12]
-mel[15] = "!mp " + mel[15]
-theme.voice("rh").bars(bars(mel))
-theme.voice("lh").bars("!p " + bars([waltz(b, c) for b, _o, c in HARM]))
+theme.voice("rh").bars(MELODY, dynamics={
+    1: "!mp", 9: "cresc", 12: "!mf", 13: "dim", 16: "!mp",
+})
+theme.voice("lh").bars([waltz(b, c) for b, _o, c in HARM],
+                       dynamics={1: "!p"})
 theme.pedal("bar")
 theme.rubato(0.06, phrase=4, shape="arch")
 
 # ── VARIATION: octaves and runs ──
 var = s.section("VARIATION")
 v = [double(m, 7) for m in MELODY]
-v[0] = "!mf " + v[0]
 v[1] = "+ab6 " + v[1]
 v[7] = "[f5 f6]q {c6 bb5 ab5 g5 f5 en5}q {db6 c6 bb5 ab5 g5 f5}q"
-v[8] = "cresc " + v[8]
 v[9] = "+c7 " + v[9]
-v[11] = "!f [c6 c7]h {bb5 c6 db6 eb6 f6 g6}q"
-v[12] = "dim " + v[12]
-v[15] = "!mf [f5 f6]h {c6 ab5 f5 c5 ab4 f4}q"
-var.voice("rh").bars(bars(v))
-var.voice("lh").bars("!mp " + bars([waltz(o, c) for _b, o, c in HARM]))
+v[11] = "[c6 c7]h {bb5 c6 db6 eb6 f6 g6}q"
+v[15] = "[f5 f6]h {c6 ab5 f5 c5 ab4 f4}q"
+var.voice("rh").bars(v, dynamics={
+    1: "!mf", 9: "cresc", 12: "!f", 13: "dim", 16: "!mf",
+})
+var.voice("lh").bars([waltz(o, c) for _b, o, c in HARM], dynamics={1: "!mp"})
 var.pedal("bar")
 var.rubato(0.04, phrase=4, shape="arch")
 
@@ -119,8 +111,8 @@ EP = [("ab2", "c4 eb4"), ("eb2", "g3 db4"), ("bb1", "g3 db4"),
       ("c2", "en3 bb3"), ("f2", "ab3 c4"), ("db2", "f3 ab3"),
       ("bb1", "f3 db4"), ("c2", "en3 bb3"), ("f2", "ab3 c4"),
       ("c2", "en3 bb3")]
-ep.voice("lh").bars("!p " + bars([waltz(b, c, bass_stacc=True)
-                                   for b, c in EP]))
+ep.voice("lh").bars([waltz(b, c, bass_stacc=True) for b, c in EP],
+                    dynamics={1: "!p"})
 ep.rubato(0.02, phrase=4, shape="arch")
 
 # ── TRIO in D-flat: tenor melody, filigree above, bass below ──
@@ -151,9 +143,9 @@ TRIO_H = [  # (bass, filigree tones)
     ("[db1 db2]", ["db5", "f5", "ab5", "db6"]),
     ("[db1 db2]", ["db5", "f5", "ab5", "db6"]),
 ]
-trio.voice("fil").bars("!pp " + bars([ripple(t) for _b, t in TRIO_H]))
-trio.voice("tenor").bars("!mf " + bars(TENOR))
-trio.voice("bass").bars("!p " + bars([f"{b}h." for b, _t in TRIO_H]))
+trio.voice("fil").bars([ripple(t) for _b, t in TRIO_H], dynamics={1: "!pp"})
+trio.voice("tenor").bars(TENOR, dynamics={1: "!mf"})
+trio.voice("bass").bars([f"{b}h." for b, _t in TRIO_H], dynamics={1: "!p"})
 trio.pedal("bar")
 trio.rubato(0.05, phrase=4, shape="cradle")
 s.tempo_change("TRIO", 1, 138)
@@ -190,9 +182,8 @@ ret.voice("rh").bars(
     " [ab5 c6 ab6]q [g5 g6]q [f5 ab5 f6]q |"
     " [en5 g5 bb5 en6]q [f5 f6]q [g5 bb5 g6]q |"
     " [f5 ab5 c6 f6]h. |")
-ret_lh = [waltz(o, c) for _b, o, c in HARM]
-ret_lh[11] = "!ff " + ret_lh[11]
-ret.voice("lh").bars("!f " + bars(ret_lh))
+ret.voice("lh").bars([waltz(o, c) for _b, o, c in HARM],
+                     dynamics={1: "!f", 12: "!ff"})
 ret.pedal("bar")
 ret.rubato(0.03, phrase=4, shape="arch")
 

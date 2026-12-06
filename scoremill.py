@@ -60,6 +60,9 @@ NOTATION REFERENCE
             section.time_change(bar, "3/4") declares the same change.
             Bar checks, bar numbers, pedaling by the bar,
             harmony(slots="bar"), and the engraving follow the meters.
+  Key       K:Am at the start of a bar changes the key signature from
+            that bar on, for every voice of the section;
+            section.key_change(bar, "Am") declares the same change.
   Onset     c5e@3 places a note's onset at beat 3 from the voice's
             start, after voice.absolute_onsets(); a gap is filled with
             a rest (the marks and graces written before the note stay
@@ -86,12 +89,13 @@ MOTIF TRANSFORMS (string to string)
                            spelled by interval with explicit accidentals
   double(frag, degrees)    every note doubled a diatonic interval away:
                            7 the octave above, -7 below, -2 in thirds
-  harmonize(frag, symbols, key, voices=3, bass=)
-                           each melody note the top of a chord, the
-                           added notes chosen over the whole passage so
-                           that, where the chords leave a choice, no
-                           voices, nor any against the bass, move in
-                           consecutive fifths or octaves
+  harmonize(frag, symbols, key, voices=3, bass=, slots=, min_beats=0)
+                           each melody note (at least min_beats long)
+                           the top of a chord, the added notes chosen
+                           over the whole passage so that, where the
+                           chords leave a choice, no voices, nor any
+                           against the bass, move in consecutive fifths
+                           or octaves
   An onset anchor (c5e@3) stays with its note under every transform;
   stretch moves it with the note.
   map_notes(frag, fn, key) each note rewritten by fn, which receives a
@@ -141,7 +145,8 @@ STRUCTURE
   A = s.section("A")
   J = s.section("Jig", key="Bb", time="6/8")     # per-section overrides
   J.time_change(9, "9/8")                        # its meter from bar 9 on
-  A.voice("rh", vel=52).bars("...")
+  J.key_change(13, "Eb")                         # its key from bar 13 on
+  A.voice("rh", vel=52).bars(["..."], dynamics={1: "!mf"})
   A.voice("str", program=48, channel=1)          # second timbre; a channel
                                                  # may change program by section
   echo = A.variant("A2", vel_scale=0.85)
@@ -219,7 +224,7 @@ from collections import namedtuple
 
 import mido
 
-__version__ = "0.8.2"
+__version__ = "0.8.3"
 
 TPB = 480
 PIANO_LO, PIANO_HI = 21, 108
@@ -328,6 +333,7 @@ CHORD_RE = re.compile(
     r"^\[([^\]]+)\](" + DUR_RX + r")?([" + MARKS + r"]*)$")
 TUPLET_RE = re.compile(r"^\{(.+)\}(" + DUR_RX + r")?$", re.S)
 METER_RE = re.compile(r"^M:(\d+)/(\d+)$")     # a meter change: M:3/4
+KEY_RE = re.compile(r"^K:([A-G](?:#|b)?m?)$")  # a key change: K:Am
 _TUPLET_IDS = itertools.count(1)              # tuplet group ids, for engraving
 GROUP_RE = re.compile(r"\(([^()]*)\)\*(\d+)")
 REPEAT_RE = re.compile(r"^(.+)\*(\d+)$")
@@ -590,12 +596,24 @@ def _times(count: str) -> int:
     return n
 
 
+_MAX_TOKENS = 100000
+
+
 def _tokenize(text: str) -> list[str]:
     """Split notation into tokens, writing out repetitions first: a
     group '(c4e d4e)*3' (which may hold barlines) or a token 'c4e*4'."""
     while True:
-        expanded = GROUP_RE.sub(
-            lambda m: " ".join([m.group(1)] * _times(m.group(2))), text)
+        def _rep(m):
+            n = _times(m.group(2))
+            if (len(m.group(1)) + 1) * n > _MAX_TOKENS * 8:
+                raise CompositionError(
+                    f"repeated group expands past {_MAX_TOKENS} tokens")
+            return " ".join([m.group(1)] * n)
+
+        expanded = GROUP_RE.sub(_rep, text)
+        if len(expanded) > _MAX_TOKENS * 8:
+            raise CompositionError(
+                f"repeated group expands past {_MAX_TOKENS} tokens")
         if expanded == text:
             break
         text = expanded
@@ -605,7 +623,11 @@ def _tokenize(text: str) -> list[str]:
     toks = []
     for tok in _split(text):
         m = REPEAT_RE.match(tok)
-        toks.extend([m.group(1)] * _times(m.group(2)) if m else [tok])
+        add = [m.group(1)] * _times(m.group(2)) if m else [tok]
+        if len(toks) + len(add) > _MAX_TOKENS:
+            raise CompositionError(
+                f"notation expands past {_MAX_TOKENS} tokens")
+        toks.extend(add)
     return toks
 
 
@@ -661,6 +683,8 @@ def _classify(tok: str):
         return "pedal", None, False
     if METER_RE.match(tok):
         return "meter", None, False
+    if KEY_RE.match(tok):
+        return "key", None, False
     grace = tok.startswith("+")
     body = tok[1:] if grace else tok
     tm = TUPLET_RE.match(body)
@@ -731,7 +755,8 @@ def _transform(frag, fn, who):
     state = {"oct": 4, "who": who}
     out = []
     for tok in _tokenize(frag):
-        if _classify(tok)[0] in ("bar", "dyn", "cresc", "pedal", "meter"):
+        if _classify(tok)[0] in ("bar", "dyn", "cresc", "pedal", "meter",
+                                 "key"):
             out.append(tok)
             continue
         base, anchor = _anchor(tok, who)
@@ -857,7 +882,7 @@ def double(frag: str, degrees: int = 7) -> str:
     for tok in _tokenize(frag):
         tok, anchor = _anchor(tok, "double")
         kind, m, grace = _classify(tok)
-        if kind in ("bar", "dyn", "cresc", "pedal", "meter"):
+        if kind in ("bar", "dyn", "cresc", "pedal", "meter", "key"):
             out.append(tok)
             continue
         if grace:
@@ -971,9 +996,12 @@ def map_notes(frag: str, fn, key: str = "C") -> str:
         if anchor:
             where["t"] = max(where["t"], float(anchor[1:]))
         kind, m, grace = _classify(tok)
-        if kind in ("bar", "dyn", "cresc", "pedal", "meter"):
+        if kind in ("bar", "dyn", "cresc", "pedal", "meter", "key"):
             if kind == "bar":
                 where["bar"] += 1
+            elif kind == "key":
+                key = tok[2:]
+                sig = _resolve_key(key)
             out.append(tok)
             continue
         if grace:
@@ -1064,6 +1092,9 @@ def _line(frag: str, key: str) -> list:
         if anchor:
             t = max(t, float(anchor[1:]))
         kind, m, grace = _classify(tok)
+        if kind == "key":
+            sig = _resolve_key(tok[2:])
+            continue
         if kind in ("bar", "dyn", "cresc", "pedal", "meter"):
             continue
         if grace:
@@ -1161,7 +1192,9 @@ def _timed(frag: str, key: str) -> list:
         if anchor:
             t = max(t, float(anchor[1:]))
         kind, m, grace = _classify(base)
-        if kind in ("bar", "dyn", "cresc", "pedal", "meter"):
+        if kind == "key":
+            sig = _resolve_key(base[2:])
+        elif kind in ("bar", "dyn", "cresc", "pedal", "meter"):
             pass
         elif grace:
             kind, ps = "grace", [pitch(NOTE_RE.match(base[1:]))]
@@ -1188,11 +1221,13 @@ def _timed(frag: str, key: str) -> list:
 
 def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
               span: int = 12, bass: str | None = None,
-              slots: str | float = "bar") -> str:
+              slots: str | float = "bar",
+              min_beats: float = 0.0) -> str:
     """Voice a melody as chords, string to string: each note of `frag`
-    becomes the top of a chord of `voices` notes, the others drawn from
-    the chord symbol sounding under it (one per bar, or per `slots`
-    beats; '.' repeats and '*N' multiplies, as in harmony()) within
+    at least `min_beats` long becomes the top of a chord of `voices`
+    notes, the others drawn from the chord symbol sounding under it (one
+    per bar, half bar, or `slots` beats; '.' repeats and '*N'
+    multiplies, as in harmony()) within
     `span` semitones below. The added notes are chosen over the whole
     passage by dynamic programming so that, wherever the chords leave a
     choice, no two voices, and no voice against `bass` (a fragment of
@@ -1201,20 +1236,23 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
     keeps its third and avoids doubling. Four voices drawn from a triad
     must double a tone, and a doubled line moves in octaves with the
     line it doubles. A tied note keeps its chord. Rests, graces, chords,
-    tuplets, trilled notes, and marks pass through. `key` is the
+    tuplets, trilled notes, notes shorter than `min_beats`, and marks
+    pass through. `key` is the
     signature the fragment is read in, and spells the added notes (with
     explicit accidentals)."""
     if voices < 2:
         raise CompositionError("harmonize: voices is 2 or more")
-    if slots != "bar":
+    if not _real(min_beats) or min_beats < 0:
+        raise CompositionError("harmonize: min_beats is 0 or more")
+    if slots not in ("bar", "half"):
         try:
             per = 0.0 if isinstance(slots, bool) else float(slots)
         except (TypeError, ValueError):
             per = 0.0
         if not per > 0:
             raise CompositionError(
-                f'harmonize: slots is "bar" or a positive number of beats '
-                f'(got {slots!r})')
+                f'harmonize: slots is "bar", "half", or a positive number '
+                f'of beats (got {slots!r})')
         slots = per
     syms = []
     for tok in _tokenize(symbols):
@@ -1228,6 +1266,14 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
     if not syms:
         raise CompositionError("harmonize: no chord symbols")
     walk = _timed(frag, key)
+    bar_bounds = {}
+    for _tok, kind, t, b, _ps, bar, _o in walk:
+        if kind == "bar":
+            bar_bounds.setdefault(bar, [t, t])[1] = t
+        else:
+            bounds = bar_bounds.setdefault(bar, [t, t + b])
+            bounds[0] = min(bounds[0], t)
+            bounds[1] = max(bounds[1], t + b)
     lows = [(w[2], w[3], min(w[4])) for w in (_timed(bass, key) if bass
                                                else []) if w[4] and w[3] > 0]
 
@@ -1238,15 +1284,29 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
         return None
 
     events = []                    # (walk index, onset, pitch, symbol)
-    for i, (tok, kind, t, _b, ps, bar, _o) in enumerate(walk):
-        if kind != "note" or "%" in tok:
+    tied_in = False
+    for i, (tok, kind, t, b, ps, bar, _o) in enumerate(walk):
+        if kind in ("bar", "dyn", "cresc", "pedal", "meter", "key", "grace"):
             continue
-        slot = bar if slots == "bar" else int((t + 1e-9) // float(slots))
+        if kind != "note" or "%" in tok or (b < min_beats - 1e-9
+                                            and not tied_in):
+            tied_in = False
+            continue
+        tied_in = "~" in tok
+        if slots == "bar":
+            slot = bar
+        elif slots == "half":
+            b0, b1 = bar_bounds.get(bar, (t, t))
+            slot = 2 * bar + (1 if t >= (b0 + b1) / 2 - 1e-9 else 0)
+        else:
+            slot = int((t + 1e-9) // float(slots))
         if slot >= len(syms):
+            unit_desc = ("bar" if slots == "bar" else
+                         "half bar" if slots == "half" else
+                         f"{slots:g} beats")
             raise CompositionError(
                 f"harmonize: {len(syms)} chord symbols, but the melody "
-                f"reaches slot {slot + 1} (one symbol per "
-                f"{'bar' if slots == 'bar' else f'{slots:g} beats'})")
+                f"reaches slot {slot + 1} (one symbol per {unit_desc})")
         events.append((i, t, ps[0], syms[slot]))
 
     options = []
@@ -1258,18 +1318,20 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
         floor = bass_at(t)
         cands = [x for x in range(p - span, p)
                  if x % 12 in pcs and (floor is None or x > floor)]
+        take = min(len(cands), voices - 1)
         opts = []
-        for combo in itertools.combinations(cands, voices - 1):
-            cost = 0.0
-            held = {x % 12 for x in combo} | {p % 12}
-            if third not in held:
-                cost += 3
-            cost += 2 * (len(combo) + 1 - len(held))
-            # a second against the melody grates; between inner voices it
-            # is only close
-            cost += 4 * (p - combo[-1] < 3) + sum(
-                1 for a, b in zip(combo, combo[1:]) if b - a < 3)
-            opts.append((combo, cost))
+        if take > 0:
+            for combo in itertools.combinations(cands, take):
+                cost = 0.0
+                held = {x % 12 for x in combo} | {p % 12}
+                if third not in held:
+                    cost += 3
+                cost += 2 * (len(combo) + 1 - len(held))
+                # a second against the melody grates; between inner voices it
+                # is only close
+                cost += 4 * (p - combo[-1] < 3) + sum(
+                    1 for a, b in zip(combo, combo[1:]) if b - a < 3)
+                opts.append((combo, cost))
         options.append(opts or [((), 0.0)])
 
     def lines_cost(prev, cur, t):
@@ -1277,7 +1339,7 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
         cost = 0.0
         a = list(pc) + [pp]
         b = list(cc) + [cp]
-        pairs = list(zip(a, b)) if len(a) == len(b) else [(pp, cp)]
+        pairs = list(zip(reversed(a), reversed(b)))
         b0, b1 = bass_at(t - 1e-6), bass_at(t)
         if b0 is not None and b1 is not None:
             pairs.append((b0, b1))
@@ -1345,9 +1407,10 @@ def retro(frag: str) -> str:
     change what any token means. Barlines, dynamics, and ties are not
     permitted inside; strip them and reapply around the result."""
     toks = _tokenize(frag)
-    if "|" in toks or any(METER_RE.match(t) for t in toks):
+    if "|" in toks or any(METER_RE.match(t) or KEY_RE.match(t) for t in toks):
         raise CompositionError(
-            "retro: remove barlines and meter changes from the fragment")
+            "retro: remove barlines, meter changes, and key changes from "
+            "the fragment")
     for t in toks:
         if t.startswith("!") or t in ("cresc", "dim") or t in PEDAL_MARKS:
             raise CompositionError(
@@ -1476,7 +1539,8 @@ def stretch(frag: str, factor: float) -> str:
 
     out = []
     for tok in _tokenize(frag):
-        if _classify(tok)[0] in ("bar", "dyn", "cresc", "pedal", "meter"):
+        if _classify(tok)[0] in ("bar", "dyn", "cresc", "pedal", "meter",
+                                 "key"):
             out.append(tok)
             continue
         base, anchor = _anchor(tok, "stretch")
@@ -1527,11 +1591,14 @@ def rebar(frag: str, beats_per_bar: float) -> str:
     for tok in toks:
         beats = 0.0
         kind, m, grace = _classify(tok)
-        if kind == "meter":
+        if kind in ("meter", "key"):
             if filled > 1e-9:
                 raise CompositionError(
-                    f"rebar: meter change '{tok}' falls inside a bar")
-            beats_per_bar = _meter_beats(tok[2:])
+                    f"rebar: {kind} change '{tok}' falls inside a bar")
+            if kind == "meter":
+                beats_per_bar = _meter_beats(tok[2:])
+            else:
+                _resolve_key(tok[2:])
             out.append(tok)
             continue
         if kind in ("dyn", "cresc", "pedal") or grace:
@@ -1671,6 +1738,23 @@ class Voice:
         self.section.meters[bar] = time
         self.song._dirty()
 
+    def _declare_key(self, bar: int, key: str) -> None:
+        """Record a key change a voice writes inline (K:Am) with its
+        section, where every voice shares it; voices may repeat a change
+        but not contradict one."""
+        if self.section is None:
+            raise CompositionError(
+                f"voice '{self.name}': a key change needs a section")
+        sig = _resolve_key(key)
+        have = self.section.keys.get(bar)
+        if have is not None and have != key:
+            raise CompositionError(
+                f"voice '{self.name}' changes the key to {key} at bar "
+                f"{bar}, where its section already changes to {have}")
+        self.section.keys[bar] = key
+        self.key = sig
+        self.song._dirty()
+
     def absolute_onsets(self, on: bool = True) -> "Voice":
         """Opt this voice into absolute-onset anchors. A note may then
         carry '@beat' (c5e@3) to place its onset at an exact beat from
@@ -1687,40 +1771,109 @@ class Voice:
         if the call fails."""
         return (list(self.notes), [n.vel for n in self.notes], self._oct,
                 self._dur, self._vel, self._cresc_from, self._started,
-                list(self.pedal_marks), dict(self.dyn_marks),
+                self.key, list(self.pedal_marks), dict(self.dyn_marks),
                 dict(self.hairpins), list(self._spelled),
                 list(self.barlines), self._bars_done, self._pickup_first,
                 dict(self.section.meters) if self.section is not None
+                else None,
+                dict(self.section.keys) if self.section is not None
                 else None)
 
     def _restore(self, saved: tuple) -> None:
         (notes, vels, self._oct, self._dur, self._vel, self._cresc_from,
-         self._started, self.pedal_marks, self.dyn_marks, self.hairpins,
-         self._spelled, self.barlines, self._bars_done, self._pickup_first,
-         meters) = saved
+         self._started, self.key, self.pedal_marks, self.dyn_marks,
+         self.hairpins, self._spelled, self.barlines, self._bars_done,
+         self._pickup_first, meters, keys) = saved
         self.notes[:] = notes          # in place: a caller may hold the list
         for n, vel in zip(notes, vels):
             n.vel = vel                # a hairpin rewrites earlier levels
         if meters is not None:
             self.section.meters.clear()
             self.section.meters.update(meters)
+        if keys is not None:
+            self.section.keys.clear()
+            self.section.keys.update(keys)
         self.song._dirty()
 
-    def bars(self, text: str) -> "Voice":
-        """Enter notation (see the module docstring): notes, chords,
-        tuplets, graces, dynamics, pedal marks, and barlines, checked as
-        they are read. Calls add up, so a voice may be written a phrase
-        at a time. A call that raises leaves the voice as it was before
-        the call, so the corrected text can simply be entered again."""
+    @staticmethod
+    def _format_bars(text, dynamics, who: str) -> str:
+        """Accept a notation string or a list/tuple of bar strings, and
+        prefix 1-based bar marks from `dynamics` when given."""
+        if isinstance(text, str) and dynamics is None:
+            return text
+        trailing_bar = True
+        if isinstance(text, (list, tuple)):
+            parts = []
+            for item in text:
+                if not isinstance(item, str):
+                    raise CompositionError(
+                        f"voice '{who}': bars() takes a string or a sequence "
+                        f"of bar strings (got {type(item).__name__})")
+                stripped = item.strip().rstrip("|").strip()
+                if stripped:
+                    parts.extend(s.strip() for s in stripped.split("|"))
+        elif isinstance(text, str):
+            raw_parts = [s.strip() for s in text.split("|")]
+            if raw_parts and raw_parts[-1] == "":
+                raw_parts.pop()
+            else:
+                trailing_bar = False
+            parts = raw_parts
+        else:
+            raise CompositionError(
+                f"voice '{who}': bars() takes a string or a sequence of bar "
+                f"strings (got {type(text).__name__})")
+        if dynamics is not None:
+            if not isinstance(dynamics, dict):
+                raise CompositionError(
+                    f"voice '{who}': dynamics is a dict of {{bar: mark}} "
+                    f"counting bars from 1")
+            for k, mark in sorted(dynamics.items(),
+                                  key=lambda kv: (0, kv[0])
+                                  if isinstance(kv[0], int) else (1, 0)):
+                if (not isinstance(k, int) or isinstance(k, bool)
+                        or not 1 <= k <= len(parts)):
+                    raise CompositionError(
+                        f"voice '{who}': dynamics bar {k!r} is outside "
+                        f"1-{len(parts)}")
+                if not isinstance(mark, str) or not mark.strip():
+                    raise CompositionError(
+                        f"voice '{who}': bad dynamic mark {mark!r} at bar {k}")
+                for tok in mark.split():
+                    ok = ((tok.startswith("!") and tok[1:] in DYN)
+                          or tok in ("cresc", "dim") or tok in PEDAL_MARKS
+                          or bool(METER_RE.match(tok))
+                          or bool(KEY_RE.match(tok)))
+                    if not ok:
+                        hint = (f" (try '!{tok}')" if tok in DYN else "")
+                        raise CompositionError(
+                            f"voice '{who}': bad mark '{tok}' in dynamics "
+                            f"at bar {k}{hint}")
+                parts[k - 1] = f"{mark.strip()} {parts[k - 1]}".strip()
+        if not parts:
+            return ""
+        return " | ".join(parts) + (" |" if trailing_bar else "")
+
+    def bars(self, text: str | list | tuple,
+             dynamics: dict | None = None) -> "Voice":
+        """Enter notation (see the module docstring): a notation string or
+        a sequence of bar strings (joined with barlines), with optional
+        1-based bar marks in `dynamics` ({1: "!mf", 5: "cresc", 8: "!f"}).
+        Calls add up, so a voice may be written a phrase at a time. A
+        call that raises leaves the voice as it was before the call, so
+        the corrected text can simply be entered again."""
         saved = self._saved()
         try:
-            return self._bars(text)
+            return self._bars(self._format_bars(text, dynamics, self.name))
         except BaseException:
             self._restore(saved)
             raise
 
     def _bars(self, text: str) -> "Voice":
         self.song._dirty()
+        if self.section is not None:
+            self.key = _resolve_key(
+                self.section._key_at(self._bars_done + 1))
         beats_in_bar = 0.0
         first_bar = not self._started
         bar_tokens = []
@@ -1752,6 +1905,9 @@ class Voice:
                     self._pickup_first = True
                 else:
                     self._bars_done += 1
+                if self.section is not None:
+                    self.key = _resolve_key(
+                        self.section._key_at(self._bars_done + 1))
                 self.barlines.append(self.total_beats())
                 beats_in_bar = 0.0
                 bar_tokens = []
@@ -1765,6 +1921,13 @@ class Voice:
                         f"voice '{self.name}': the meter change '{raw}' "
                         f"must open a bar — put it after the barline")
                 self._declare_meter(self._bars_done + 1, raw[2:])
+                continue
+            if KEY_RE.match(raw):
+                if beats_in_bar > 1e-6:
+                    raise CompositionError(
+                        f"voice '{self.name}': the key change '{raw}' "
+                        f"must open a bar — put it after the barline")
+                self._declare_key(self._bars_done + 1, raw[2:])
                 continue
             if raw in PEDAL_MARKS:
                 self.pedal_marks.append((self.total_beats(), raw))
@@ -2085,7 +2248,7 @@ class Voice:
             for i in range(k - 1):
                 self.notes.append(Note([main if i % 2 == 0 else upper],
                                        unit, max(20, vel - 6), gate=0.9,
-                                       trill=True,
+                                       trill=True, hold=hold,
                                        spell=main_sp if i % 2 == 0 else up_sp))
             rem = beats - (k - 1) * unit
             self.notes.append(Note([main], rem, vel, gate, tie="~" in marks,
@@ -2372,9 +2535,12 @@ class Voice:
                 pitches = kept or clear or pitches
             elif pitches[0] in taken:
                 p = pitches[0]
-                moved = p - 12 if p - 12 >= self.song.pitch_lo else p + 12
-                if moved not in taken:
-                    pitches = [moved]
+                for step in (-12, 12, -24, 24):
+                    moved = p + step
+                    if (self.song.pitch_lo <= moved <= self.song.pitch_hi
+                            and moved not in taken):
+                        pitches = [moved]
+                        break
         for p in pitches:
             if not self.song.pitch_lo <= p <= self.song.pitch_hi:
                 raise CompositionError(
@@ -2586,6 +2752,7 @@ class Section:
         self.bpb = _meter_beats(time) if time else song.beats_per_bar
         self.time_sig = time or song.time_sig
         self.meters = {}              # bar number -> time signature
+        self.keys = {}                # bar number -> key name
         self.voices = []
         self.pedal_mode = None
         self.soft_pedal = False
@@ -2711,6 +2878,27 @@ class Section:
             time = self.meters[b]
         return _meter_beats(time), time
 
+    def key_change(self, bar: int, key: str) -> "Section":
+        """Change the key signature from `bar` on, bar 1 being the first
+        full bar: key_change(5, "A"). A voice may write the same change
+        inline as K:A at the start of that bar."""
+        _resolve_key(key)
+        if isinstance(bar, bool) or int(bar) != bar or bar < 1:
+            raise CompositionError(
+                f"key_change: bar is a bar number from 1 (got {bar!r})")
+        self.keys[int(bar)] = key
+        self.song._dirty()
+        return self
+
+    def _key_at(self, bar: int) -> str:
+        """The key name in force at bar `bar`."""
+        key = self.key or self.song.key
+        for b in sorted(self.keys):
+            if b > bar:
+                break
+            key = self.keys[b]
+        return key
+
     def _walk(self, start: float, length: float) -> tuple[list, bool]:
         """The full bars from `start` up to `length` beats as (start,
         beats, number, time), and whether the last ends exactly at
@@ -2834,6 +3022,7 @@ class Section:
         clone = self.song.section(name, key=self.key, time=self.time_sig)
         clone.bpb = self.bpb
         clone.meters = dict(self.meters)
+        clone.keys = dict(self.keys)
         clone.pedal_mode = self.pedal_mode
         clone.soft_pedal = self.soft_pedal
         clone.rubato_depth = self.rubato_depth
@@ -3141,8 +3330,9 @@ class Song:
                 self.humanize, self.expressive, self.fermata, self.pickup,
                 tuple(self.order), tuple(sorted(self._tempo_changes.items())),
                 tuple(self._ramps), tuple(
-                    (name, sec.bpb, sec.time_sig,
-                     tuple(sorted(sec.meters.items())), sec.pedal_mode,
+                    (name, sec.bpb, sec.time_sig, sec.key,
+                     tuple(sorted(sec.meters.items())),
+                     tuple(sorted(sec.keys.items())), sec.pedal_mode,
                      sec.soft_pedal, sec.rubato_depth, sec.rubato_phrase,
                      sec.rubato_shape, sec.swing_amount, sec.swing_unit,
                      tuple(
@@ -3222,6 +3412,9 @@ class Song:
                 v.key = _transpose_key(v.key, semitones)
             if sec.key:
                 sec.key = _transpose_key(sec.key, semitones)
+            if sec.keys:
+                sec.keys = {b: _transpose_key(k, semitones)
+                            for b, k in sec.keys.items()}
         self.key = _transpose_key(self.key, semitones)
         return self
 
@@ -3417,14 +3610,35 @@ class Song:
                 v = (sec.drums(name) if ch == 9 else
                      sec.voice(name, program=programs.get(ch, 0), channel=ch))
                 t = 0
-                for at, span, ps, struck in events:
+                for ei, (at, span, ps, struck) in enumerate(events):
                     if at > t:
                         v.notes.append(Note([], (at - t) / grid, 0))
+                    nxt = events[ei + 1][0] if ei + 1 < len(events) else last
+                    full, gate = span, 1.0
+                    gap_span = nxt - at
+                    exact_tup = (grid % 3 == 0 and gap_span == span
+                                 and span in (grid // 3, 2 * grid // 3))
+                    if grid != tpb:
+                        gb = round(gap_span / grid, 6)
+                        if (gb in (0.25, 0.5, 1.0) and at % gap_span == 0
+                                and 0.3 <= span / gap_span <= 0.55):
+                            full, gate = gap_span, span / gap_span
+                        elif (round(span / grid, 6) not in _LY_DUR
+                              and not exact_tup):
+                            for cand in range(span + 1,
+                                              min(gap_span, 4 * grid) + 1):
+                                b = round(cand / grid, 6)
+                                is_tup = (cand == gap_span and grid % 3 == 0
+                                          and cand % (grid // 3) == 0)
+                                if (b in _LY_DUR or is_tup) and (
+                                        span / cand >= 0.8):
+                                    full, gate = cand, span / cand
+                                    break
                     vels = [struck[p] for p in ps]
-                    v.notes.append(Note(ps, span / grid, max(vels), gate=1.0,
+                    v.notes.append(Note(ps, full / grid, max(vels), gate=gate,
                                         vels=vels if len(set(vels)) > 1
                                         else None))
-                    t = at + span
+                    t = at + full
                 reach[v.name] = t
                 if k == 0:
                     down = False
@@ -3443,11 +3657,23 @@ class Song:
             gap = end - reach[v.name] / grid
             if gap > 1e-9:
                 v.notes.append(Note([], gap, 0))
-        position = sec._bar_position(end)
-        for tick, bpm in tempos:
+        bar_starts = {round(g[0], 6): g[2] for g in sec.bar_grid(end)
+                      if g[2] >= 1}
+        cur_key = song.key
+        for tick, raw_k in keys:
             if tick > 0:
-                song.tempo_change(section, position(cell(tick) / grid),
-                                  round(bpm, 3))
+                b_num = bar_starts.get(round(cell(tick) / grid, 6))
+                kk = known(raw_k)
+                if b_num is not None and kk != cur_key:
+                    sec.key_change(b_num, kk)
+                    cur_key = kk
+        position = sec._bar_position(end)
+        prev_bpm = song.tempo
+        for tick, bpm in tempos:
+            rb = round(bpm, 3)
+            if tick > 0 and abs(rb - prev_bpm) > 1e-6:
+                song.tempo_change(section, position(cell(tick) / grid), rb)
+                prev_bpm = rb
         return song
 
     # ── rendering ────────────────────────────────────────
@@ -3754,10 +3980,16 @@ class Song:
             ln = sec.length_beats()
             conductor.append((cursor, 0, mido.MetaMessage("marker",
                                                           text=name)))
-            conductor.append((cursor, 0, mido.MetaMessage(
-                "key_signature", key=sec.key or self.key)))
+            prev_key = None
             prev = None
-            for start, _beats, _number, sig in sec.bar_grid(ln):
+            grid_bars = sec.bar_grid(ln) or [(0.0, sec.bpb, 1, sec.time_sig)]
+            for start, _beats, number, sig in grid_bars:
+                kn = sec._key_at(max(1, number))
+                if kn != prev_key:
+                    conductor.append((cursor + round(start * TPB), 0,
+                                      mido.MetaMessage("key_signature",
+                                                       key=kn)))
+                    prev_key = kn
                 if sig != prev:
                     num, den = sig.split("/")
                     conductor.append((cursor + round(start * TPB), 0,
@@ -3906,23 +4138,42 @@ class Song:
         return chosen
 
     # ── feedback for agents ──────────────────────────────
+    def _section_seconds(self, order=None) -> list[float]:
+        """Rendered seconds for each section in `order`, integrating
+        step changes, ramps, rubato, and fermatas across its tick span."""
+        seq = order or self.order or list(self.sections)
+        events, _total = self._events(seq)
+        changes = sorted((tk, bpm) for (tk, kind, _, bpm, _) in events
+                         if kind == "tempo")
+        spans = []
+        cursor = 0
+        for name in seq:
+            end = cursor + round(self.sections[name].length_beats() * TPB)
+            spans.append((cursor, end))
+            cursor = end
+        out = []
+        ci, cur = 0, self.tempo
+        for s0, s1 in spans:
+            while ci < len(changes) and changes[ci][0] <= s0:
+                cur = changes[ci][1]
+                ci += 1
+            secs, pos = 0.0, s0
+            while ci < len(changes) and changes[ci][0] < s1:
+                tk, bpm = changes[ci]
+                if tk > pos:
+                    secs += (tk - pos) / TPB * 60.0 / cur
+                    pos = tk
+                cur = bpm
+                ci += 1
+            if s1 > pos:
+                secs += (s1 - pos) / TPB * 60.0 / cur
+            out.append(secs)
+        return out
+
     def _duration_s(self):
         """Total seconds, integrating the tempo map (step changes,
         ritardando ramps, and rubato) rather than assuming base tempo."""
-        events, total = self._events()
-        changes = sorted((tk, bpm) for (tk, kind, _, bpm, _) in events
-                         if kind == "tempo")
-        secs = 0.0
-        cur = self.tempo
-        prev = 0
-        for tk, bpm in changes:
-            if tk > prev:
-                secs += (tk - prev) / TPB * 60.0 / cur
-                prev = tk
-            cur = bpm
-        if total > prev:
-            secs += (total - prev) / TPB * 60.0 / cur
-        return round(secs, 1)
+        return round(sum(self._section_seconds()), 1)
 
     def lint(self, quiet: bool = False, mode: str = "full",
              only: str | list[str] | None = None) -> list[str]:
@@ -4105,14 +4356,15 @@ class Song:
                                     f"unprepared dissonance {n1}/{n2} at "
                                     f"{where(t)} (interval {d})")
             if mode == "strict":
-                kn = sec.key or self.key
-                root = kn[:-1] if kn.endswith("m") else kn
-                tpc = _KEY_PC.get(root)
-                ltpc = (tpc - 1) % 12 if tpc is not None else None
+                bar_of = sec._bar_index(sec.length_beats())
                 for (name, iv, onsets) in spans:
                     tops = [max(p) for (_s, _e, p) in iv]
                     starts = [s for (s, _e, _p) in iv]
                     for k, tp in enumerate(tops):
+                        kn = sec._key_at(max(1, bar_of(starts[k])))
+                        root = kn[:-1] if kn.endswith("m") else kn
+                        tpc = _KEY_PC.get(root)
+                        ltpc = (tpc - 1) % 12 if tpc is not None else None
                         if ltpc is None or tp % 12 != ltpc:
                             continue
                         nxt = tops[k + 1] if k + 1 < len(tops) else None
@@ -4165,10 +4417,11 @@ class Song:
         findings."""
         self._check_settings()
         order = self.order or list(self.sections)
+        sec_secs = self._section_seconds(order)
         out = {"tempo": self.tempo, "key": self.key,
                "beats_per_bar": self.beats_per_bar,
                "swing": self.swing, "sections": [], "lint": []}
-        for name in order:
+        for name, sec_s in zip(order, sec_secs):
             sec = self.sections[name]
             ln = sec.length_beats()
             voices = []
@@ -4180,16 +4433,16 @@ class Song:
                     "program": v.program, "notes": notes,
                     "range": ([min(pitches), max(pitches)]
                               if pitches else None),
-                    "density_nps": round(
-                        notes / max(0.001, ln / self.tempo * 60), 2),
+                    "density_nps": round(notes / max(0.001, sec_s), 2),
                     **v.pitch_metrics(),
                 })
             out["sections"].append({
                 "name": name, "bars": sec.bar_count(ln), "key": sec.key,
+                "duration_s": round(sec_s, 1),
                 "pedal": sec.pedal_mode, "soft": sec.soft_pedal,
                 "rubato": sec.rubato_depth, "voices": voices,
             })
-        out["duration_s"] = self._duration_s()
+        out["duration_s"] = round(sum(sec_secs), 1)
         out["lint"] = self.lint(quiet=True)
         out["rubs"] = self.rubs(quiet=True)
         return out
@@ -4269,14 +4522,14 @@ class Song:
                         return b
                 return end
 
-            key = sec.key or self.key
+            bar_of = sec._bar_index(length)
 
-            def label(p, n):
+            def label(p, n, at):
                 """The pitch as written, when the note kept its spelling."""
                 if n.spell and len(n.spell) == len(n.pitches):
                     letter, alter, octv = n.spell[n.pitches.index(p)]
                     return f"{letter}{_ALTER.get(alter, '')}{octv}"
-                return note_name(p, key)
+                return note_name(p, sec._key_at(max(1, bar_of(at))))
 
             spans = []
             for v in sec.voices:
@@ -4306,7 +4559,7 @@ class Song:
                     end = (length if tie and i == len(events) - 1
                            else s0 + beats * gate)
                     end = rings_to(end)
-                    spans += [(s0, end, p, role, label(p, n))
+                    spans += [(s0, end, p, role, label(p, n, s0))
                               for p in n.pitches]
             spans.sort(key=lambda x: x[:4])
             active, seen = [], set()
@@ -4413,12 +4666,14 @@ class Song:
                     if per == "half" and number >= 1:
                         edges.add(round(start + beats / 2, 9))
             edges = sorted(edges)
-            flat = KEYS.get(_resolve_key(sec.key or self.key), (0, "#"))[1] == "b"
+            bar_of = sec._bar_index(length)
             # The windows rise in time and each voice's notes follow one
             # another, so each voice is read once, from where the last
             # window left it.
             first = [0] * len(tracks)
             for a, b in zip(edges, edges[1:]):
+                kn = sec._key_at(max(1, bar_of(a)))
+                flat = KEYS.get(_resolve_key(kn), (0, "#"))[1] == "b"
                 weight = [0.0] * 12
                 bass = None
                 for ti, track in enumerate(tracks):
@@ -4475,18 +4730,22 @@ class Song:
                 return dur_of(b)
             f = Fraction(b).limit_denominator(64)
             unit = Fraction(4)
-            while unit >= Fraction(1, 16) and f % unit:
-                unit /= 2
-            if unit < Fraction(1, 16):
-                raise CompositionError(
-                    f"to_lilypond: {b:g} beats has no written length")
-            return f"{dur_of(unit)}*{f / unit}"
+            if abs(float(f) - b) <= 1e-5:
+                while unit >= Fraction(1, 16) and f % unit:
+                    unit /= 2
+                if unit >= Fraction(1, 16):
+                    return f"{dur_of(unit)}*{f / unit}"
+            raise CompositionError(
+                f"to_lilypond: a note of {b:g} beats has no written form "
+                f"— give raw Note objects lengths the notation can write")
 
         def pieces(b):
             """Written values summing to b beats, longest first, when b is
             a sum of plain and dotted values (a long chord in an odd meter,
             a rest before an onset anchor); None otherwise."""
             f = Fraction(b).limit_denominator(64)
+            if abs(float(f) - b) > 1e-5:
+                return None
             out = []
             for val in sorted(_LY_DUR, reverse=True):
                 while f >= Fraction(val):
@@ -4496,10 +4755,11 @@ class Song:
 
         def tuplet(b):
             """(group size, written value, ratio denominator) for tuplet
-            members of b beats: the fewest members whose total is a
-            written length, each written as the shortest plain value no
-            shorter than b."""
+            members of b beats, or None when b is not a single tuplet
+            value."""
             fb = Fraction(b).limit_denominator(64)
+            if abs(float(fb) - b) > 1e-5:
+                return None
             w = Fraction(4)
             while w / 2 >= fb:
                 w /= 2
@@ -4507,19 +4767,20 @@ class Song:
                 den = fb * size / w
                 if dur_of(fb * size) and dur_of(w) and den.denominator == 1:
                     return size, dur_of(w), den.numerator
-            raise CompositionError(
-                f"to_lilypond: a note of {b:g} beats has no written form "
-                f"— give raw Note objects lengths the notation can write")
+            return None
+
+        def key_cmd(kn):
+            minor = kn.endswith("m")
+            base = kn[:-1] if minor else kn
+            root = (base[0].lower()
+                    + base[1:].replace("#", "s").replace("b", "f"))
+            return f"\\key {root} \\{'minor' if minor else 'major'} "
 
         def head(kn, ts, drums):
             n, d = ts.split("/")
             if drums:
                 return f"\\time {n}/{d} "
-            minor = kn.endswith("m")
-            base = kn[:-1] if minor else kn
-            root = base[0].lower() + base[1:].replace("#", "s").replace("b", "f")
-            return (f"\\key {root} \\{'minor' if minor else 'major'} "
-                    f"\\time {n}/{d} ")
+            return f"{key_cmd(kn)}\\time {n}/{d} "
 
         def pitch_names(n, flat):
             """Each pitch as written when the note kept its spelling,
@@ -4561,11 +4822,15 @@ class Song:
             bpm_at, _has_plan = self._base_bpm_fn(
                 sec_name, sec._bar_position(length))
             marks_at = {}
-            for (sn, bar), bpm in self._tempo_changes.items():
-                if sn == sec_name:
+            last_metro = None
+            for bar, bpm in sorted((bar, bpm) for (sn, bar), bpm
+                                   in self._tempo_changes.items()
+                                   if sn == sec_name):
+                metro = f"4 = {int(round(bpm))}"
+                if metro != last_metro:
                     b = round(beat_of(bar), 6)
-                    marks_at.setdefault(b, ["", ""])[1] = (
-                        f"4 = {int(round(bpm))}")
+                    marks_at.setdefault(b, ["", ""])[1] = metro
+                    last_metro = metro
             for sn, f, t, bpm in self._ramps:
                 if sn == sec_name:
                     b = round(beat_of(f), 6)
@@ -4612,13 +4877,59 @@ class Song:
                 prev = sig if number >= 1 else prev
             return marks_at
 
-        def written(b):
-            """Written values for b beats: one value, else a tied sum of
-            values, else a counted length."""
+        def key_marks(sec, grid, drums):
+            """Beat -> (\\key command, flat) where the key changes inside
+            the section (the section's opening key is in its head)."""
+            if drums:
+                return {}
+            marks_at, prev = {}, sec._key_at(1)
+            for start, _beats, number, _sig in grid:
+                if number >= 1:
+                    kn = sec._key_at(number)
+                    if kn != prev:
+                        fl = KEYS.get(_resolve_key(kn), (0, "#"))[1] == "b"
+                        marks_at[start] = (key_cmd(kn), fl)
+                        prev = kn
+            return marks_at
+
+        def one_tuplet(fb):
+            """(open, dur, close) for a single tuplet note of fb beats,
+            when fb has a written tuplet form; else None."""
+            w = Fraction(4)
+            while w / 2 >= fb and w >= Fraction(1, 32):
+                w /= 2
+            if not dur_of(w):
+                return None
+            for size in range(2, 65):
+                den = fb * size / w
+                if dur_of(fb * size) and den.denominator == 1:
+                    return (f"\\tuplet {size}/{den.numerator} {{ ",
+                            dur_of(w), " }")
+            return None
+
+        def atoms(b):
+            """[(open, dur, close), ...] summing to b beats: plain and
+            dotted values, a single tuplet note, or plain/dotted values
+            tied to a tuplet tail."""
             d = dur_of(b)
             if d:
-                return [d]
-            return pieces(b) or [length(b)]
+                return [("", d, "")]
+            ps = pieces(b)
+            if ps:
+                return [("", x, "") for x in ps]
+            fb = Fraction(b).limit_denominator(64)
+            if abs(float(fb) - b) > 1e-5:
+                return [("", length(b), "")]
+            single = one_tuplet(fb)
+            if single:
+                return [single]
+            for j in range(1, min(64, int(fb * fb.denominator))):
+                rem = Fraction(j, fb.denominator)
+                head_ps = pieces(fb - rem)
+                tail = one_tuplet(rem) if head_ps else None
+                if head_ps and tail:
+                    return [("", x, "") for x in head_ps] + [tail]
+            return [("", length(b), "")]
 
         def tuplet_ratio(members, span):
             """(normal notes, written value) for a tuplet of `members`
@@ -4640,18 +4951,25 @@ class Song:
                 f"to_lilypond: {members} tuplet members in {float(span):g} "
                 f"beats have no written form")
 
-        def body(v, flat, tempo_at, meters_at, bars, last_section):
+        def body(v, flat, tempo_at, meters_at, keys_at, bars, last_section):
             out, grace, notes, i, pos = [], [], v.notes, 0, 0.0
             pedal = sorted(v.pedal_marks)
             down = False
             tempo_at = dict(tempo_at)
             meters_at = dict(meters_at)
+            keys_at = dict(keys_at)
 
             def before(at):
-                """Tempo and meter marks due at beat `at`, emitted ahead of
-                a note."""
-                s = "".join(meters_at.pop(b) for b in
-                            sorted(b for b in meters_at if b <= at + 1e-9))
+                """Key, meter, and tempo marks due at beat `at`, emitted
+                ahead of a note."""
+                nonlocal flat
+                ks = []
+                for b in sorted(b for b in keys_at if b <= at + 1e-9):
+                    cmd, flat = keys_at.pop(b)
+                    ks.append(cmd)
+                s = "".join(ks) + "".join(
+                    meters_at.pop(b) for b in
+                    sorted(b for b in meters_at if b <= at + 1e-9))
                 due = sorted(b for b in tempo_at if b <= at + 1e-9)
                 return s + "".join(tempo_at.pop(b) for b in due)
 
@@ -4671,22 +4989,24 @@ class Song:
                 its first written value, `last` on its last."""
                 vals = []
                 for s, ln in segments(at, beats):
-                    for k, x in enumerate(written(ln)):
-                        vals.append((before(s) if k == 0 else "", x))
+                    for k, (op, x, cl) in enumerate(atoms(ln)):
+                        vals.append((before(s) if k == 0 else "",
+                                     op, text(flat), x, cl))
                 return " ".join(
-                    lead + text + x + (first if k == 0 else "")
+                    lead + op + t + x + (first if k == 0 else "")
                     + (last if k == len(vals) - 1 else "")
-                    + ("~" if k < len(vals) - 1 or tie_out else "")
-                    for k, (lead, x) in enumerate(vals))
+                    + ("~" if k < len(vals) - 1 or tie_out else "") + cl
+                    for k, (lead, op, t, x, cl) in enumerate(vals))
 
             def silent(at, beats, first):
                 """A rest, split at barlines."""
                 vals = []
                 for s, ln in segments(at, beats):
-                    for k, x in enumerate(written(ln)):
-                        vals.append((before(s) if k == 0 else "", x))
-                return " ".join(lead + "r" + x + (first if k == 0 else "")
-                                for k, (lead, x) in enumerate(vals))
+                    for k, (op, x, cl) in enumerate(atoms(ln)):
+                        vals.append((before(s) if k == 0 else "", op, x, cl))
+                return " ".join(lead + op + "r" + x
+                                + (first if k == 0 else "") + cl
+                                for k, (lead, op, x, cl) in enumerate(vals))
 
             def group(idxs, level, scale):
                 """The tuplet at `level` of the notes idxs (consecutive
@@ -4765,9 +5085,11 @@ class Song:
                             break
                         j += 1
                     last_note = notes[min(j, len(notes) - 1)]
-                    out.append(held(pitch_names(n, flat)[0], pos, total,
-                                    after(i, pos) + "\\trill", "",
-                                    last_note.tie))
+                    attack, release = ("", "") if v.drums else marks(last_note)
+                    out.append(held(lambda fl, n=n: pitch_names(n, fl)[0],
+                                    pos, total,
+                                    attack + after(i, pos) + "\\trill",
+                                    release, last_note.tie))
                     pos += total
                     i = j + 1
                     continue
@@ -4782,10 +5104,13 @@ class Song:
                     out.append(before(pos) + group(idxs, 0, Fraction(1)))
                     continue
                 d = dur_of(n.beats)
-                if not d and pieces(n.beats) is None and not any(
-                        pos + 1e-9 < b < pos + n.beats - 1e-9 for b in bars):
+                tup_info = (tuplet(n.beats) if not d
+                            and pieces(n.beats) is None and not any(
+                                pos + 1e-9 < b < pos + n.beats - 1e-9
+                                for b in bars) else None)
+                if tup_info is not None:
                     b = n.beats                     # a figure of equal
-                    size, wd, den = tuplet(b)       # tuplet-length notes
+                    size, wd, den = tup_info        # tuplet-length notes
                     grp = []
                     while (i < len(notes) and not notes[i].grace
                            and not notes[i].tup
@@ -4809,8 +5134,9 @@ class Song:
                     out.append(silent(pos, n.beats, after(i, pos)))
                 else:
                     attack, release = ("", "") if v.drums else marks(n)
-                    out.append(held(note_str(n, flat, v.drums), pos, n.beats,
-                                    attack + after(i, pos), release, n.tie))
+                    out.append(held(
+                        lambda fl, n=n: note_str(n, fl, v.drums),
+                        pos, n.beats, attack + after(i, pos), release, n.tie))
                 pos += n.beats
                 i += 1
             # a hairpin whose closing dynamic comes after the last note
@@ -4828,7 +5154,7 @@ class Song:
             parts = []
             for index, name in enumerate(order):
                 sec = self.sections[name]
-                kn = sec.key or self.key
+                kn = sec._key_at(1)
                 flat = KEYS.get(_resolve_key(kn), (0, "#"))[1] == "b"
                 v = next((x for x in sec.voices
                           if x.name.split(".", 1)[1] == role), None)
@@ -4836,6 +5162,7 @@ class Song:
                 grid = sec.bar_grid(sec_len)
                 anac = sec._anacrusis_of(sec_len)
                 meters_at = meter_marks(sec, grid)
+                keys_at = key_marks(sec, grid, drums)
                 seg = head(kn, sec.time_sig, drums)
                 if anac:
                     seg += f"\\partial {length(anac)} "
@@ -4845,7 +5172,8 @@ class Song:
                     for start, beats, number, _time in grid:
                         if number < 1:
                             continue
-                        mark = meters_at.get(start, "")
+                        mark = ((keys_at[start][0] if start in keys_at else "")
+                                + meters_at.get(start, ""))
                         if run is not None and (mark or beats != run[1]):
                             rests.append(run[0] + f"R{length(run[1])}"
                                          + (f"*{count}" if count > 1 else ""))
@@ -4864,7 +5192,8 @@ class Song:
                                           for x in sec.voices))
                     seg += body(v, flat,
                                 tempo_marks[index] if role == carrier else {},
-                                meters_at, [g[0] for g in grid if g[0] > 0],
+                                meters_at, keys_at,
+                                [g[0] for g in grid if g[0] > 0],
                                 index == len(order) - 1)
                 parts.append(seg)
             kind, mode = ("DrumStaff", "\\drummode ") if drums else ("Staff", "")
@@ -4923,6 +5252,9 @@ class Song:
             if sec.meters:
                 extras.append("meters " + ", ".join(
                     f"{t} at bar {b}" for b, t in sorted(sec.meters.items())))
+            if sec.keys:
+                extras.append("keys " + ", ".join(
+                    f"{k} at bar {b}" for b, k in sorted(sec.keys.items())))
             if sec.pedal_mode:
                 extras.append(f"pedal={sec.pedal_mode}")
             if sec.soft_pedal:
@@ -4984,6 +5316,7 @@ PEDAL  ped (press, or change at the next note)   lift (release)
 DYN    !ppp !pp !p !mp !mf !f !ff !fff   cresc/dim toward next !dyn
 BAR    | must be exactly full (pickup= allows short OR full first bar)
 METER  M:3/4 opens a bar: the meter from there on, for the whole section
+KEY    K:Am opens a bar: the key from there on, for the whole section
 LV     a tie on a voice's final note lets it ring (laissez vibrer)
 ONSET  c5e@3  absolute onset at beat 3 (voice.absolute_onsets() to opt in;
         fills a gap with a rest, errors if earlier material drifted past it)
@@ -4998,7 +5331,7 @@ TRANSFORMS shift(frag,n) invert(frag,axis) retro(frag)
         stretch(frag, any factor) rebar(frag, beats_per_bar)
         transpose(frag, semitones, key=)   chromatic, spelled by interval
         double(frag, degrees)   octaves (7, -7) or thirds (-2) added
-        harmonize(frag, "Dm A7", key=, voices=3, bass=, slots=)
+        harmonize(frag, "Dm A7", key=, voices=3, bass=, slots=, min_beats=)
                 chords under a melody, no parallels against the bass
         map_notes(frag, fn, key=)   fn(n) -> pitch | [pitches] | [] | None
 HELPERS chord_pitches(sym) scale_pitches(key) note_pitch("c#5", key=)
@@ -5023,7 +5356,8 @@ MIDI   Song.from_midi(path, grid=12)   a MIDI file as a Song to analyze;
        grid=None keeps every tick
 SECTION .voice(name,vel,octave,program,channel,absolute=) .drums(name,vel)
         .pedal("bar"|"half"|N) .soft() .rubato(...) .swing(amount, unit)
-        .time_change(bar, "3/4") .variant(name, vel_scale)
+        .time_change(bar, "3/4") .key_change(bar, "Am") .variant(name, vel_scale)
+        voice.bars(str_or_bar_list, dynamics={1: "!mf", 5: "cresc"})
 '''
 
 

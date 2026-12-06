@@ -14,14 +14,14 @@ A.voice("rh", vel=52).bars(
     "!mp g4q b4 d5 | d5q. c5e b4q | a4q c5 e5 | d5h. |"
     " e5q d5 c5 | b4q a4 g4 | b4q a4 f#4 | g4h. |")
 A.voice("lh", vel=34).harmony(
-    "G G Am D7 C G D7 G", style="waltz")
+    "G G Am D7 C G D7 G", style="waltz", octave=2)
 
 B = s.section("B")
 B.voice("rh", vel=52).bars(
     "!mf d5q e5 f#5 | g5q f#5 e5 | d5q c5 b4 | a4h. |"
     " b4q c5 d5 | e5q c5 a4 | g4q b4 a4 | g4h. |")
 B.voice("lh", vel=34).harmony(
-    "D G D7 D G Am D7 G", style="waltz")
+    "D G D7 D G Am D7 G", style="waltz", octave=2)
 
 s.arrange("A A B A")
 s.describe()

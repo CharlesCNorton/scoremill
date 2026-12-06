@@ -25,12 +25,14 @@ SONG SPEC (the shape every build tool takes)
       "sections": [
         {"name": "A", "key": "Am", "time": "6/8",
          "time_changes": [{"bar": 9, "time": "9/8"}],
+         "key_changes": [{"bar": 13, "key": "A"}],
          "pedal": "bar", "soft": false,
          "rubato": {"depth": 0.05, "phrase": 2, "shape": "arch"},
          "swing": {"amount": 0.62, "unit": "eighth"},
          "voices": [
            {"name": "rh", "vel": 52, "octave": 4, "absolute": false,
-            "bars": "!mf a4e c5e e5q. | ..."},
+            "bars": "!mf a4e c5e e5q. | ...",
+            "dynamics": {"1": "!mf"}},
            {"name": "lh", "vel": 40, "channel": 0,
             "harmony": {"symbols": "Am G Am E7", "style": "broken",
                         "voicing": "smooth", "avoid": "rh"}},
@@ -39,11 +41,13 @@ SONG SPEC (the shape every build tool takes)
                                        "pattern": "0 2 3 4 3 2",
                                        "unit": 0.3333333333333333}},
            {"name": "kit", "drums": true, "bars": "bde hh sn hh ... |"}
-         ]}
+         ]},
+        {"name": "A2", "variant_of": "A", "vel_scale": 0.85}
       ],
       "tempo_changes": [{"section": "A", "bar": 5, "bpm": 80}],
       "ritardando": [{"section": "A", "from": 7, "to": 8, "bpm": 60}],
-      "arrange": "A A"
+      "arrange": "A A2",
+      "transpose": 0
     }
 """
 import os
@@ -116,23 +120,48 @@ def _build(spec: dict) -> Song:
              title=spec.get("title"), composer=spec.get("composer"),
              dynamics=spec.get("dynamics"))
     for sd in spec.get("sections", []):
-        sec = s.section(_need(sd, "name", "each section"),
-                        key=sd.get("key"), time=sd.get("time"))
+        sec_name = _need(sd, "name", "each section")
+        if sd.get("variant_of"):
+            src = sd["variant_of"]
+            if src not in s.sections:
+                raise CompositionError(
+                    f"spec: section '{sec_name}' is a variant of '{src}', "
+                    f"which has not been defined yet")
+            sec = s.sections[src].variant(sec_name,
+                                          vel_scale=sd.get("vel_scale", 1.0))
+            if sd.get("key"):
+                sec.key = sd["key"]
+            if sd.get("time"):
+                sec.bpb = scoremill._meter_beats(sd["time"])
+                sec.time_sig = sd["time"]
+        else:
+            sec = s.section(sec_name, key=sd.get("key"), time=sd.get("time"))
         for tc in sd.get("time_changes", []):
             sec.time_change(_need(tc, "bar", "a time change"),
                             _need(tc, "time", "a time change"))
+        for kc in sd.get("key_changes", []):
+            sec.key_change(_need(kc, "bar", "a key change"),
+                           _need(kc, "key", "a key change"))
         for vd in sd.get("voices", []):
-            if vd.get("drums"):
-                v = sec.drums(vd.get("name", "kit"), vel=vd.get("vel", 70))
+            vname = vd.get("name", "kit" if vd.get("drums") else "v")
+            existing = next((x for x in sec.voices
+                             if x.name == f"{sec.name}.{vname}"), None)
+            if existing is not None and sd.get("variant_of"):
+                v = existing
+            elif vd.get("drums"):
+                v = sec.drums(vname, vel=vd.get("vel", 70))
                 v.absolute_onsets(vd.get("absolute", False))
             else:
-                v = sec.voice(vd.get("name", "v"), vel=vd.get("vel", 50),
+                v = sec.voice(vname, vel=vd.get("vel", 50),
                               octave=vd.get("octave", 4),
                               program=vd.get("program", 0),
                               channel=vd.get("channel", 0),
                               absolute=vd.get("absolute", False))
             if vd.get("bars"):
-                v.bars(vd["bars"])
+                dyns = vd.get("dynamics")
+                if isinstance(dyns, dict):
+                    dyns = {int(k): val for k, val in dyns.items()}
+                v.bars(vd["bars"], dynamics=dyns)
             h = vd.get("harmony")
             if h:
                 avoid = None
@@ -170,6 +199,8 @@ def _build(spec: dict) -> Song:
                        for k in ("section", "from", "to", "bpm")))
     if spec.get("arrange"):
         s.arrange(spec["arrange"])
+    if spec.get("transpose"):
+        s.transpose(spec["transpose"])
     return s
 
 
@@ -183,10 +214,11 @@ def _guard(fn):
 
 @mcp.tool()
 def report(spec: dict) -> dict:
-    """Build the song from `spec` and return report(): sections, voices,
-    ranges, density, tempo-integrated duration, per-voice pitch metrics
-    (pitch-class histogram, out-of-key rate, interval distribution,
-    self-similarity, grace count), and lint findings."""
+    """Build the song from `spec` and return report(): sections (with
+    per-section duration_s), voices, ranges, tempo-integrated density_nps,
+    total duration_s, per-voice pitch metrics (pitch-class histogram,
+    out-of-key rate, interval distribution, self-similarity, grace count),
+    lint findings, and pedal-aware rubs."""
     return _guard(lambda: build_song(spec).report())
 
 
@@ -324,14 +356,39 @@ def transform(kind: str, fragment: str, degrees: int = 0,
 @mcp.tool()
 def harmonize_melody(fragment: str, symbols: str, key: str = "C",
                      voices: int = 3, bass: str = "",
-                     slots: str = "bar") -> dict:
+                     slots: str = "bar",
+                     min_beats: float = 0.0) -> dict:
     """Voice a melody fragment as chords under chord symbols (one per
-    bar, or per `slots` beats given as a number), string to string, with
-    the added notes chosen so that, wherever the chords leave a choice,
-    no voices, and none against the optional `bass` fragment, move in
-    consecutive fifths or octaves."""
+    bar, half bar, or `slots` beats given as a number), string to string,
+    voicing notes of at least `min_beats` beats with the added notes
+    chosen so that, wherever the chords leave a choice, no voices, and
+    none against the optional `bass` fragment, move in consecutive fifths
+    or octaves."""
     return _guard(lambda: {"result": harmonize(
-        fragment, symbols, key, voices, bass=bass or None, slots=slots)})
+        fragment, symbols, key, voices, bass=bass or None, slots=slots,
+        min_beats=min_beats)})
+
+
+@mcp.tool()
+def note_pitch(name: str, key: str = "C") -> dict:
+    """The MIDI pitch number of a written note with its octave ('c#5',
+    'bb3'), applying `key`'s signature when no accidental is written."""
+    return _guard(lambda: {"pitch": scoremill.note_pitch(name, key)})
+
+
+@mcp.tool()
+def note_name(pitch: int, key: str = "C") -> dict:
+    """Spell a MIDI pitch number as a note name with an explicit
+    accidental ('c#4', 'eb4', 'cn4'), spelled for `key`."""
+    return _guard(lambda: {"name": scoremill.note_name(pitch, key)})
+
+
+@mcp.tool()
+def chord_tone_below(pitch: int, symbol: str, gap: int = 3) -> dict:
+    """The highest tone of chord `symbol` at least `gap` semitones below
+    `pitch`."""
+    return _guard(
+        lambda: {"pitch": scoremill.chord_tone_below(pitch, symbol, gap)})
 
 
 @mcp.tool()

@@ -1161,12 +1161,14 @@ def test_harmonize_passes_marks_and_keeps_ties():
 
 
 def test_harmonize_rejects_bad_slots():
-    for bad in ("half", 0, -2):
+    for bad in ("quarter", 0, -2, True):
         try:
             harmonize("c5q d5q e5q f5q |", "C", slots=bad)
             raise AssertionError("slots check did not fire")
         except CompositionError as e:
             assert "slots" in str(e)
+    assert harmonize("c5h e5h |", "C G7", slots="half") == \
+        harmonize("c5h e5h |", "C G7", slots=2)
     # a number written as a string, as the MCP tool passes it
     assert harmonize("c5q d5 e5 f5 |", "C G7", slots="2") == \
         harmonize("c5q d5 e5 f5 |", "C G7", slots=2)
@@ -2413,6 +2415,222 @@ def test_mcp_builds_a_song_and_names_what_a_spec_lacks():
              "short by 1.0")):
         out = call(mcp_server.report, bad)
         assert "error" in out and word in out["error"], (bad, out)
+
+
+def test_from_midi_engraves_to_lilypond_and_keeps_key_changes():
+    import shutil
+    import tempfile
+    from scoremill import Note
+    s = Song(tempo=108, time="4/4", key="Am", title="Roundtrip Engrave",
+             humanize=1)
+    a = s.section("A")
+    a.voice("rh").bars("a4q c5q' e5e. d5s c5q | {c5 b4 a4}q e5h. |")
+    a.voice("lh").bars("a2w | e2w |")
+    b = s.section("B", key="A", time="3/4")
+    b.voice("rh").bars("c5q e5q a5q | [c#5 e5 a5]h. |")
+    b.voice("lh").bars("a2h. | a1h. |")
+    s.arrange("A B")
+    d = tempfile.mkdtemp()
+    try:
+        mid_path = s.save(os.path.join(d, "rt.mid"))
+        back = Song.from_midi(mid_path)
+        ly = back.to_lilypond()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    sec = back.sections["MIDI"]
+    assert sec.keys == {3: "A"} and sec.meters == {3: "3/4"}
+    assert "\\key a \\major" in ly and "\\time 3/4" in ly
+    assert "a'4" in ly and "-." in ly
+    # Raw compound grid=12 lengths also decompose cleanly in LilyPond,
+    # while unnotatable irrational lengths still raise.
+    raw = Song()
+    rv = raw.section("R").voice("m")
+    rv.notes.extend([Note([60], 11 / 12, 60), Note([], 1 / 12, 0),
+                     Note([62], 5 / 12, 60), Note([64], 7 / 12, 60),
+                     Note([65], 2.0, 60)])
+    raw.arrange("R")
+    rly = raw.to_lilypond()
+    assert "c'8.~" in rly and "\\tuplet 3/2" in rly
+    bad_raw = Song()
+    bad_raw.section("B").voice("m").notes.append(Note([60], 1.20856, 60))
+    bad_raw.arrange("B")
+    try:
+        bad_raw.to_lilypond()
+        raise AssertionError("irrational raw Note check did not fire")
+    except CompositionError as e:
+        assert "no written" in str(e)
+
+
+def test_trill_fermata_stretches_whole_note_and_engraves_marks():
+    s = Song(tempo=60, fermata=2.0)
+    s.section("A").voice("rh").bars("c5h c5h%^> |")
+    s.arrange("A")
+    assert s.report()["duration_s"] == 6.0
+    ly = s.to_lilypond()
+    assert "->\\trill\\fermata" in ly
+
+
+def test_key_changes_within_a_section():
+    s = Song(key="C")
+    sec = s.section("A")
+    sec.key_change(2, "F")
+    v = sec.voice("rh")
+    v.bars("b4w | b4w | K:G f4w |")
+    s.arrange("A")
+    assert [n.pitches for n in v.notes] == [[71], [70], [66]]
+    sigs = [m.key for m in s._midifile().tracks[0]
+            if m.type == "key_signature"]
+    assert sigs == ["C", "F", "G"]
+    ly = s.to_lilypond()
+    assert "\\key f \\major" in ly and "\\key g \\major" in ly
+    s.transpose(2)
+    assert sec.keys == {2: "G", 3: "A"}
+    # Contradiction and failed-call rollback on inline K:...
+    csec = Song().section("C")
+    csec.key_change(2, "F")
+    try:
+        csec.voice("m").bars("c4w | K:G c4w |")
+        raise AssertionError("key contradiction check did not fire")
+    except CompositionError as e:
+        assert "already changes" in str(e)
+    rsec = Song().section("R")
+    rv = rsec.voice("m")
+    rv.bars("c4w |")
+    try:
+        rv.bars("K:F b4h |")              # short bar rolls K:F back too
+        raise AssertionError("short bar check did not fire")
+    except CompositionError:
+        pass
+    assert rsec.keys == {} and rv.key == "C"
+
+
+def test_report_integrates_section_tempo_for_density():
+    s = Song(tempo=60)
+    s.section("SLOW").voice("rh").bars("c5q d5q e5q f5q |")
+    s.section("FAST").voice("rh").bars("c5q d5q e5q f5q |")
+    s.tempo_change("FAST", 1, 180)
+    s.arrange("SLOW FAST")
+    rep = s.report()
+    assert rep["sections"][0]["duration_s"] == 4.0
+    assert rep["sections"][0]["voices"][0]["density_nps"] == 1.0
+    assert rep["sections"][1]["duration_s"] == 1.3
+    assert rep["sections"][1]["voices"][0]["density_nps"] == 3.0
+
+
+def test_harmony_avoid_tries_both_octaves():
+    s = Song()
+    sec = s.section("A")
+    rh = sec.voice("rh").bars("[c3 c4]w |")
+    sec.voice("lh").harmony("C", style="alberti", octave=4, avoid=rh)
+    s.arrange("A")
+    assert s.lint(quiet=True, mode="homophonic") == []
+    assert 72 in sec.voices[1].notes[0].pitches
+
+
+def test_harmonize_half_slots_min_beats_and_close_bass():
+    out = harmonize("e3q g3q c4q e4q |", "C", voices=4, bass="c3w |")
+    v = Song().section("A").voice("rh").bars(out)
+    assert [len(n.pitches) for n in v.notes] == [1, 2, 3, 4]
+    selective = harmonize("c5q~ c5e d5e e5h |", "C G7", slots="half",
+                          min_beats=1.0)
+    sv = Song().section("S").voice("rh").bars(selective)
+    # c5q~ and its tied c5e keep the 3-note chord; d5e stays single; e5h chords
+    assert [len(n.pitches) for n in sv.notes] == [3, 3, 1, 3]
+
+
+def test_bars_sequence_and_dynamics_map():
+    s = Song()
+    v = s.section("A").voice("rh")
+    v.bars(["c5w", "d5w", "e5w", "f5w"],
+           dynamics={1: "!p", 2: "cresc", 4: "!f"})
+    assert len(v.notes) == 4 and v.notes[0].vel < v.notes[3].vel
+    for bad_args, word in (
+            ((["c5w"], {2: "!f"}), "outside 1-1"),
+            ((["c5w"], {1: "mp"}), "!mp"),
+            (([123], None), "bar strings")):
+        before = len(v.notes)
+        try:
+            v.bars(*bad_args)
+            raise AssertionError("bars check did not fire: " + word)
+        except CompositionError as e:
+            assert word in str(e), e
+        assert len(v.notes) == before
+
+
+def test_tokenize_bounds_nested_group_expansion():
+    try:
+        Song().section("A").voice("m").bars("(((c4e)*999)*999)*999 |")
+        raise AssertionError("group bound check did not fire")
+    except CompositionError as e:
+        assert "100000" in str(e)
+
+
+def test_jukebox_preserves_score_programs_until_overridden():
+    import shutil
+    import tempfile
+    import threading
+    s = Song(tempo=240)
+    s.section("A").voice("lead", program=40, channel=1).bars("c5q d5q e5h |")
+    s.arrange("A")
+    d = tempfile.mkdtemp()
+    real = (jukebox.mido.get_output_names, jukebox.mido.open_output)
+    outs = []
+    jukebox.mido.get_output_names = lambda: ["Fake Synth"]
+    jukebox.mido.open_output = lambda name: outs.append(_FakeOut(name)) or outs[-1]
+    try:
+        path = s.save(os.path.join(d, "prog.mid"))
+        done = threading.Event()
+        player = jukebox.Player(on_finish=done.set)
+        assert player.voice is None
+        player.play(path)
+        assert done.wait(5.0)
+        assert any(m.type == "program_change" and m.channel == 1
+                   and m.program == 40 for m in outs[-1].sent)
+        done.clear()
+        player.set_voice(73)                      # explicit Flute override
+        outs[-1].sent.clear()
+        player.play(path)
+        assert done.wait(5.0)
+        ch1_progs = [m.program for m in outs[-1].sent
+                     if m.type == "program_change" and m.channel == 1]
+        assert ch1_progs and set(ch1_progs) == {73}
+        player.close()
+        # _helper.py is ignored by render_scores
+        with open(os.path.join(d, "_helper.py"), "w") as fh:
+            fh.write("raise SystemExit('helper should not run')\n")
+        _midis, errors = jukebox.render_scores(d, force=True)
+        assert not errors
+    finally:
+        jukebox.mido.get_output_names, jukebox.mido.open_output = real
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_mcp_variants_key_changes_transpose_and_note_helpers():
+    import mcp_server
+
+    def call(tool, *args, **kwargs):
+        return getattr(tool, "fn", tool)(*args, **kwargs)
+
+    spec = {
+        "tempo": 120, "key": "C",
+        "sections": [
+            {"name": "A", "key_changes": [{"bar": 2, "key": "F"}],
+             "voices": [{"name": "rh", "bars": ["b4w", "b4w"],
+                         "dynamics": {"1": "!mf", "2": "!f"}}]},
+            {"name": "A2", "variant_of": "A", "vel_scale": 0.5},
+        ],
+        "arrange": "A A2",
+        "transpose": 2,
+    }
+    rep = call(mcp_server.report, spec)
+    assert "error" not in rep and rep["key"] == "D"
+    assert len(rep["sections"]) == 2
+    assert call(mcp_server.note_pitch, "c#5") == {"pitch": 73}
+    assert call(mcp_server.note_name, 61, "Dm") == {"name": "c#4"}
+    assert call(mcp_server.chord_tone_below, 72, "C") == {"pitch": 67}
+    hm = call(mcp_server.harmonize_melody, "c5q d5e e5e f5h |", "C G7",
+              slots="half", min_beats=1.0)
+    assert "error" not in hm and "[" in hm["result"]
 
 
 if __name__ == "__main__":

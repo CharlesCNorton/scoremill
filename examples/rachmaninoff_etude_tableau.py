@@ -37,17 +37,6 @@ def chords_over(frag, h1, h2, full=False):
     return map_notes(frag, voiced, key="Dm")
 
 
-def join(items):
-    return " | ".join(items) + " |"
-
-
-def dyn(items, marks):
-    items = list(items)
-    for i, tok in marks.items():
-        items[i] = tok + " " + items[i]
-    return items
-
-
 THEME = ["a4q d5q. e5e f5q", "g5h. f5q", "e5q. d5e c#5q e5q", "d5h. a4q",
          "bb4q g5q. f5e e5q", "g5q. f5e e5q c#5q", "d5q. e5e f5q d6q",
          "d6h c#6h",
@@ -65,10 +54,11 @@ s = Song(tempo=88, time="4/4", key="Dm", humanize=1, expressive=True,
 
 # ── A: appassionato ──
 A = s.section("A")
-A.voice("rh").bars(join(dyn(
+A.voice("rh").bars(
     [chords_over(m, *h) for m, h in zip(THEME, A_HARM)],
-    {0: "!mf", 4: "cresc", 6: "!f", 7: "dim", 8: "!mf", 9: "cresc",
-     12: "!ff", 13: "dim", 15: "!mf"})))
+    dynamics={1: "!mf", 5: "cresc", 7: "!f", 8: "dim", 9: "!mf", 10: "cresc",
+              13: "!ff", 14: "dim", 16: "!mf"},
+)
 lh = A.voice("lh", vel=46)
 lh.harmony(" ".join(a + " " + b for a, b in A_HARM), slots="half", octave=2,
            pattern=ARP, unit=1 / 3)
@@ -85,10 +75,11 @@ B_HARM = ("F F/E F7/Eb Bb/D Bbm/Db F/C G7/B C7 F Am/E Dm Dm/C Gm7/Bb C7 F F"
 ALTO = ["(rw |)*8", "f4h. f4q", "g4h g4h", "c5h a4h", "dn5h c5h",
         "c5h f5h", "f5h. f5q", "dn5h en5h", "c5h a4h"]
 B = s.section("B")
-B.voice("song").bars(join(dyn(SONG, {0: "!p", 4: "cresc", 6: "!mp",
-                                     8: "cresc", 12: "!mf", 13: "dim",
-                                     15: "!p"})))
-B.voice("alto").bars(ALTO[0] + " !pp " + join(ALTO[1:]))
+B.voice("song").bars(SONG, dynamics={
+    1: "!p", 5: "cresc", 7: "!mp", 9: "cresc", 13: "!mf", 14: "dim",
+    16: "!p",
+})
+B.voice("alto").bars(["rw"] * 8 + ALTO[1:], dynamics={9: "!pp"})
 arp_b = B.voice("lh", vel=34)
 arp_b.harmony(B_HARM, slots="half", octave=2, pattern=ARP, unit=1 / 3)
 B.pedal("half")
@@ -109,10 +100,11 @@ bells_rh = ["[dn5 f5 a5 dn6]h> [c#5 en5 a5 c#6]h>",
             "[bb4 dn5 g5 bb5]h> [a4 c#5 en5 a5]h>",
             "[a4 c#5 en5 g5 a5]w>&^"]
 hammer = "{[c#5 en5 g5 bb5] [c#5 en5 g5 bb5] [c#5 en5 g5 bb5]}q*4"
-D.voice("rh").bars(join(dyn(
+D.voice("rh").bars(
     seq + bells_rh + [hammer] * 4,
-    {0: "!mf", 2: "cresc", 4: "!f", 6: "cresc", 8: "!fff", 12: "!f",
-     13: "cresc", 15: "!fff"})))
+    dynamics={1: "!mf", 3: "cresc", 5: "!f", 7: "cresc", 9: "!fff", 13: "!f",
+              14: "cresc", 16: "!fff"},
+)
 dev_lh = D.voice("lh", vel=56)
 dev_lh.harmony(" ".join(h for _n, h in units), slots="half", octave=2,
                pattern=ARP, unit=1 / 3)
@@ -131,10 +123,11 @@ s.ritardando("DEV", 13, 17, 112)
 
 # ── RECAPITULATION: the theme in full chords ──
 R = s.section("RECAP")
-R.voice("rh").bars(join(dyn(
+R.voice("rh").bars(
     [chords_over(m, *h, full=True) for m, h in zip(THEME, A_HARM)],
-    {0: "!ff", 7: "dim", 8: "!f", 9: "cresc", 12: "!fff", 13: "dim",
-     15: "!f"})))
+    dynamics={1: "!ff", 8: "dim", 9: "!f", 10: "cresc", 13: "!fff", 14: "dim",
+              16: "!f"},
+)
 deep = R.voice("lh", vel=64)                 # root position this deep
 deep.harmony(" ".join(a.split("/")[0] + " " + b.split("/")[0]
                       for a, b in A_HARM), slots="half",

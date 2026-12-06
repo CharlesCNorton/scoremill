@@ -97,7 +97,9 @@ voice 'A.rh' bar 2: has 3.0 beats, expected 4.0 — short by 1.0 beats (a 'q').
 A call that fails leaves the voice as it was, so the corrected bars are
 simply entered again. A voice's name is used once in a section: keep
 the `Voice` that `voice()` returned and call `bars()` on it again to
-continue it.
+continue it. `bars()` also accepts a sequence of bar strings and a
+1-based `dynamics={1: "!mf", 5: "cresc", 8: "!f"}` mark map, so multi-bar
+strains need no string-joining helpers.
 
 ## Notation
 
@@ -115,6 +117,7 @@ continue it.
 | Dynamics | `!ppp !pp !p !mp !mf !f !ff !fff`, `cresc`, `dim` | sticky; cresc/dim interpolate to the next mark, which must exist (validated), and keep accents |
 | Barline | `\|` | asserts the bar is exactly full; `Song(pickup=N)` allows a short first bar, and bars then count from the first downbeat |
 | Meter | `M:3/4` | opens a bar and sets the meter from there on for every voice of the section; `section.time_change(9, "3/4")` declares the same change, and a section may take its own `time=`; bar checks, bar numbers, pedaling, `harmony(slots="bar")`, and the engraving follow the meters |
+| Key | `K:Am` | opens a bar and sets the key signature from there on for every voice of the section; `section.key_change(9, "Am")` declares the same change, and a section may take its own `key=` |
 | Onset | `c5e@3` | after `voice.absolute_onsets()`, starts the note at beat 3 of the voice; a gap fills with a rest, the marks and graces written before the note stay with it, and an onset that earlier material already passed is an error |
 | Drums | `bde hh sn hh`, `[bd hh]q` | in a `section.drums()` voice (General MIDI channel 10): drum names in place of pitches, with durations, stacks, and `>` accents |
 
@@ -238,16 +241,22 @@ symbols in a bar, and a number places one per that many beats, so
 `transpose_chords("C G7/B Am", 1)` moves a progression, spelled for
 its new key: `"Db Ab7/C Bbm"`.
 
-`harmonize(melody, symbols, key=, voices=3, bass=)` voices the melody
-itself as chords, string to string: each note becomes the top of a
-chord of `voices` notes drawn from the symbol under it. The added notes
+`harmonize(melody, symbols, key=, voices=3, bass=, slots="bar", min_beats=0)`
+voices the melody
+itself as chords, string to string: each note at least `min_beats` long
+becomes the top of a
+chord of `voices` notes drawn from the symbol under it (`slots` may be
+`"bar"`, `"half"`, or a beat count). The added notes
 are chosen across the whole passage by dynamic programming so that,
 wherever the chords leave a choice, no two voices, and no voice against
 the given bass line, move in consecutive fifths or octaves, the inner
 voices move as little as they can, and each chord keeps its third. Four
 voices drawn from a triad must double a tone, and a doubled line moves
-in octaves with the line it doubles. A tied note keeps its chord, and
-rests, graces, trills, and marks pass through. It is the counterpart of
+in octaves with the line it doubles. When the melody dips close to the
+bass, `harmonize` voices with as many chord tones as fit above the bass.
+A tied note keeps its chord, and
+rests, graces, trills, quick notes below `min_beats`, and marks pass
+through. It is the counterpart of
 `lint()`: where the linter finds parallels in chords stacked by hand,
 `harmonize` does not write them.
 
@@ -379,10 +388,11 @@ writing variations the finds show whether the theme survived them:
 The third bar changes the last interval and is not reported.
 
 `report()`
-exists so an agent can check its own work programmatically. Each voice
+exists so an agent can check its own work programmatically. Each section
+carries its tempo-integrated `duration_s`, and each voice
 in it carries a pitch-class histogram, its out-of-key rate, the
-distribution of melodic intervals, bar-to-bar self-similarity, and a
-grace-note count, and its duration integrates the full tempo map. It
+distribution of melodic intervals, bar-to-bar self-similarity, a
+grace-note count, and tempo-integrated `density_nps`. It
 also carries the lint findings and the rubs:
 
 ```python
@@ -418,13 +428,14 @@ note that overlaps the one before it goes to a further voice, `rh2`,
 `rh3`. Onsets and lengths snap to a twelfth of a beat (`grid=12`, which
 keeps sixteenths and triplets), and `grid=None` keeps every tick. The
 first track's name is the title, and the first tempo, meter, and key
-set the song's. A later change of meter on a barline becomes a
-`time_change()`, a later tempo a `tempo_change()` at its own tick, the
-sustain pedal `ped` and `lift` marks, and channel 10 a drum voice. The
-piece ends at its last release or at the end of its tracks, whichever
-is later. The notes enter as raw `Note` objects, each chord member
-keeping its own velocity, with expression off, so saving the song
-again gives back the file's notes to the grid and its tempo map.
+set the song's. A later change of meter or key on a barline becomes a
+`time_change()` or `key_change()`, a later tempo a `tempo_change()` at
+its own tick, the
+sustain pedal `ped` and `lift` marks, and channel 10 a drum voice.
+Articulated releases snap back to their written note values with their
+sounding `gate` preserved, so `to_lilypond()` engraves the imported song
+cleanly and saving the song again gives back the file's notes to the
+grid and its tempo map.
 
 ## Engraving
 
@@ -593,20 +604,24 @@ and `--bind HOST[:PORT]` the address it listens on. It relays notes,
 pedals, and controllers, and holds back system-exclusive messages,
 which reconfigure an instrument, unless started with `--sysex`. The
 player keeps the score's own clock, so a slow sender or a coarse timer
-can delay a note but never the tempo. `python jukebox.py --help` lists
-every flag.
+can delay a note but never the tempo, and leaves each score's own
+`program_change` timbres intact until a Voice override is chosen.
+`python jukebox.py --help` lists every flag.
 
 ## MCP server
 
 `mcp_server.py` exposes scoremill to an MCP client such as Claude Code
 or Claude Desktop. Each build tool takes a JSON song spec, whose shape
-is in the server's docstring, and returns the report, the lint
+is in the server's docstring (including section `variant_of`,
+`key_changes`, `time_changes`, bar `dynamics`, and whole-song
+`transpose`), and returns the report, the lint
 findings, the rubs, the statements of a motif (`find_motif`), a saved
 MIDI file, the LilyPond source, the raw event stream, or the chord
 analysis (`harmony_analysis`). `analyze_midi` reads an existing MIDI
 file and returns its report, its chords, and optionally where a motif
 sounds. `transform`, `harmonize_melody`, `same_shape`, `chords`,
-`scale`, and `cheatsheet` cover the motif transforms and query
+`scale`, `note_pitch`, `note_name`, `chord_tone_below`, and `cheatsheet`
+cover the motif transforms and query
 helpers. A `CompositionError` comes back as `{"error": ...}`, as does a
 spec of the wrong shape, which names the entry it lacks.
 

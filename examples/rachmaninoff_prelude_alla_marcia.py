@@ -13,31 +13,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from scoremill import Song, chord_pitches, double, map_notes, transpose
-
-
-def filled(frag, symbol):
-    """Put two chord tones of `symbol` under every strong melody note
-    (a quarter or longer), leaving the quick notes single. The fragment
-    is read in C minor."""
-    pcs = {p % 12 for p in chord_pitches(symbol)}
-
-    def chord(n):
-        if n.beats < 1:
-            return None
-        under = [p for p in range(n.pitch - 1, n.pitch - 13, -1)
-                 if p % 12 in pcs and p % 12 != n.pitch % 12][:2]
-        return under + [n.pitch]
-    return map_notes(frag, chord, key="Cm")
+from scoremill import Song, double, harmonize, transpose
 
 
 def octaves_up(frag):
     """A line doubled at the octave above."""
     return double(frag, 7)
-
-
-def join(items):
-    return " | ".join(items) + " |"
 
 
 MARCH = [  # (chord, melody in the march rhythm)
@@ -68,22 +49,17 @@ s = Song(tempo=112, time="4/4", key="Cm", humanize=1, expressive=True,
 
 # ── A: the march ──
 A = s.section("A")
-rh = [filled(m, c) for c, m in MARCH]
-rh[15] = "g5h> [bn4 dn5 g5]h"
-A.voice("rh").bars(join([
-    "!mp " + rh[0], rh[1], "cresc " + rh[2], rh[3], rh[4], rh[5], rh[6],
-    "!f " + rh[7], "!mp " + rh[8], rh[9], "cresc " + rh[10], rh[11],
-    "!ff " + rh[12], rh[13], "dim " + rh[14], "!mf " + rh[15]]))
-lh = [march_bass(c) for c, _m in MARCH]
-lh[0] = "!mp " + lh[0]
-lh[2] = "cresc " + lh[2]
-lh[7] = "!f " + lh[7]
-lh[8] = "!mp " + lh[8]
-lh[10] = "cresc " + lh[10]
-lh[12] = "!ff " + lh[12]
-lh[14] = "dim " + lh[14]
-lh[15] = "!mf [g1 g2]h> [g1 g2]h"
-A.voice("lh").bars(join(lh))
+rh = [harmonize(m, c, key="Cm", voices=3, min_beats=1)
+      for c, m in MARCH[:15]] + ["g5h> [bn4 dn5 g5]h"]
+A.voice("rh").bars(rh, dynamics={
+    1: "!mp", 3: "cresc", 8: "!f", 9: "!mp", 11: "cresc", 13: "!ff",
+    15: "dim", 16: "!mf",
+})
+lh = [march_bass(c) for c, _m in MARCH[:15]] + ["[g1 g2]h> [g1 g2]h"]
+A.voice("lh").bars(lh, dynamics={
+    1: "!mp", 3: "cresc", 8: "!f", 9: "!mp", 11: "cresc", 13: "!ff",
+    15: "dim", 16: "!mf",
+})
 
 # ── B: the song in E-flat ──
 B = s.section("B", key="Eb")
@@ -94,11 +70,10 @@ SONG2 = ["c5h. eb5q", "f5q. eb5e db5q. eb5e", "g5h. f5q",
          "bb5q. c6e bb5q ab5q", "g5w^"]
 HARM1 = "Eb Eb/G Ab Fm7 Eb/Bb Bb7 Eb Eb Cm Cm/Bb Fm/Ab Abm6 Eb/Bb Bb7 Eb Eb7"
 HARM2 = "Ab Ab/C Db9 Db9 Eb/G Gm7 Fm7 Bb7 Gm7 C7 Fm7 Abm6 Eb/Bb Bb7 Eb Eb"
-B.voice("rh").bars(join(
-    ["!p " + SONG1[0]] + SONG1[1:5] + ["cresc " + SONG1[5], "!mp " + SONG1[6],
-                                        SONG1[7]]
-    + ["cresc " + SONG2[0], SONG2[1], "!mf " + SONG2[2], "cresc " + SONG2[3],
-       SONG2[4], "!f " + SONG2[5], "dim " + SONG2[6], "!p " + SONG2[7]]))
+B.voice("rh").bars(SONG1 + SONG2, dynamics={
+    1: "!p", 6: "cresc", 7: "!mp", 9: "cresc", 11: "!mf", 12: "cresc",
+    14: "!f", 15: "dim", 16: "!p",
+})
 B.voice("alto").bars(
     "(rw |)*8 !p ab4w | ab4h. cb5q | bb4w | c5h dn5h | bb4h bb4h |"
     " cresc ab4h. ab4q | !mp g4h f4h | eb4w^ |")
@@ -113,10 +88,10 @@ s.ritardando("B", 15, 17, 52)
 # ── B3: the cello sings, arpeggios above ──
 B3 = s.section("B3", key="Eb")
 tenor = [octaves_up(transpose(t, -24, key="Eb")) for t in SONG1]
-tenor[7] = "[g2 g3]w^"
-B3.voice("tenor").bars(join(["!mf " + tenor[0]] + tenor[1:5]
-                            + ["cresc " + tenor[5], "!f " + tenor[6],
-                               "dim " + tenor[7] + " !mp"]))
+tenor[7] = "[g2 g3]w^ !mp"
+B3.voice("tenor").bars(tenor, dynamics={
+    1: "!mf", 6: "cresc", 7: "!f", 8: "dim",
+})
 hi = B3.voice("hi", vel=30)
 hi.harmony("Eb Eb Ab Fm7 Eb Bb7 Eb*2 Cm*2 Fm Abm6 Eb Bb7 Eb*2", slots="half",
            octave=4, pattern="0 1 2 3 2 1", unit=1 / 3)
@@ -142,24 +117,22 @@ s.ritardando("TRANS", 1, 5, 116)
 
 # ── C: the march returns, fff ──
 C = s.section("C")
-crh = [octaves_up(m) if i in (12, 13) else filled(m, c)
+crh = [octaves_up(m) if i in (12, 13)
+       else harmonize(m, c, key="Cm", voices=3, min_beats=1)
        for i, (c, m) in enumerate(MARCH)]
 crh[12] = "ped [eb5 g5 bb5 eb6]q.> [dn6 dn7]e [eb6 eb7]e. [f6 f7]s [g5 bb5 eb6 g6]q"
 crh[13] = "ped [ab5 c6 eb6 ab6]q.> [g6 g7]e [f6 f7]e. [eb6 eb7]s [ab5 c6 ab6]q lift"
 crh[15] = "[g4 bn4 dn5 g5]h> [bn4 dn5 g5]h"
-C.voice("rh").bars(join([
-    "!f " + crh[0], crh[1], crh[2], crh[3], crh[4], crh[5], crh[6], crh[7],
-    "!ff " + crh[8], crh[9], "cresc " + crh[10], crh[11], "!fff " + crh[12],
-    crh[13], "dim " + crh[14], "!f " + crh[15]]))
+C.voice("rh").bars(crh, dynamics={
+    1: "!f", 9: "!ff", 11: "cresc", 13: "!fff", 15: "dim", 16: "!f",
+})
 clh = [march_bass(c, ">") for c, _m in MARCH]
-clh[0] = "!f " + clh[0]
-clh[8] = "!ff " + clh[8]
-clh[10] = "cresc " + clh[10]
-clh[12] = "!fff [eb1 eb2]q> [bb1 bb2]q' [eb1 eb2]q> [bb1 bb2]q'"
+clh[12] = "[eb1 eb2]q> [bb1 bb2]q' [eb1 eb2]q> [bb1 bb2]q'"
 clh[13] = "[ab1 ab2]q> [eb2 eb3]q' [ab1 ab2]q> [eb2 eb3]q'"
-clh[14] = "dim " + clh[14]
-clh[15] = "!f [g1 g2]h> [g1 g2]h"
-C.voice("lh").bars(join(clh))
+clh[15] = "[g1 g2]h> [g1 g2]h"
+C.voice("lh").bars(clh, dynamics={
+    1: "!f", 9: "!ff", 11: "cresc", 13: "!fff", 15: "dim", 16: "!f",
+})
 s.tempo_change("C", 1, 116)
 
 # ── CODA: the march recedes ──
