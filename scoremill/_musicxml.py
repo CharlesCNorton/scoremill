@@ -468,7 +468,7 @@ def to_musicxml(song: "Song", path: str | None = None, *,
             ov0 = max(m_start, e0)
             ov1 = min(m_end, e1)
             if ov0 > cursor + 1e-6:
-                rest_ev = {
+                rest_ev: dict[str, Any] = {
                     "at": cursor, "beats": ov0 - cursor, "pitches": [],
                     "spell": None, "vel": 0, "gate": 1.0, "tie": False,
                     "roll": False, "hold": False, "marks": "",
@@ -485,14 +485,14 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                 ))
                 cursor = ov1
         if m_end > cursor + 1e-6:
-            rest_ev = {
+            tail_ev: dict[str, Any] = {
                 "at": cursor, "beats": m_end - cursor, "pitches": [],
                 "spell": None, "vel": 0, "gate": 1.0, "tie": False,
                 "roll": False, "hold": False, "marks": "",
                 "ornament": None, "graces": [], "dyn": None,
                 "hairpin": None, "slur_start": False, "slur_stop": False,
             }
-            sliced.append((rest_ev, m_end - cursor, True, True))
+            sliced.append((tail_ev, m_end - cursor, True, True))
         return sliced
 
     for part_idx, (pid, role_label, is_grand) in enumerate(part_specs):
