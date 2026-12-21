@@ -224,7 +224,7 @@ from collections import namedtuple
 
 import mido
 
-__version__ = "0.8.3"
+__version__ = "0.8.4"
 
 TPB = 480
 PIANO_LO, PIANO_HI = 21, 108
@@ -236,14 +236,15 @@ SHARP_ORDER = ["f", "c", "g", "d", "a", "e", "b"]
 FLAT_ORDER = ["b", "e", "a", "d", "g", "c", "f"]
 KEYS = {
     "C": (0, "#"), "G": (1, "#"), "D": (2, "#"), "A": (3, "#"),
-    "E": (4, "#"), "B": (5, "#"), "F#": (6, "#"),
+    "E": (4, "#"), "B": (5, "#"), "F#": (6, "#"), "C#": (7, "#"),
     "F": (1, "b"), "Bb": (2, "b"), "Eb": (3, "b"), "Ab": (4, "b"),
-    "Db": (5, "b"), "Gb": (6, "b"),
+    "Db": (5, "b"), "Gb": (6, "b"), "Cb": (7, "b"),
 }
 RELATIVE_MAJOR = {
     "Am": "C", "Em": "G", "Bm": "D", "F#m": "A", "C#m": "E", "G#m": "B",
+    "D#m": "F#", "A#m": "C#",
     "Dm": "F", "Gm": "Bb", "Cm": "Eb", "Fm": "Ab", "Bbm": "Db",
-    "Ebm": "Gb",
+    "Ebm": "Gb", "Abm": "Cb",
 }
 DUR = {"w": 4.0, "h": 2.0, "q": 1.0, "e": 0.5, "s": 0.25, "t": 0.125,
        "x": 0.0625}
@@ -326,11 +327,12 @@ CHORD_QUALITY = {
 }
 
 MARKS = "~>'_^&%"
+MARKS_RX = r"(?:[~>'_^&]|%(?:##|bb|#|b|n)?)*"
 DUR_RX = r"[whqestx]\.{0,2}"           # a duration letter, up to two dots
 NOTE_RE = re.compile(
-    r"^([a-gr])(##|bb|#|b|n)?(\d)?(" + DUR_RX + r")?([" + MARKS + r"]*)$")
+    r"^([a-gr])(##|bb|#|b|n)?(\d)?(" + DUR_RX + r")?(" + MARKS_RX + r")$")
 CHORD_RE = re.compile(
-    r"^\[([^\]]+)\](" + DUR_RX + r")?([" + MARKS + r"]*)$")
+    r"^\[([^\]]+)\](" + DUR_RX + r")?(" + MARKS_RX + r")$")
 TUPLET_RE = re.compile(r"^\{(.+)\}(" + DUR_RX + r")?$", re.S)
 METER_RE = re.compile(r"^M:(\d+)/(\d+)$")     # a meter change: M:3/4
 KEY_RE = re.compile(r"^K:([A-G](?:#|b)?m?)$")  # a key change: K:Am
@@ -363,9 +365,9 @@ def _resolve_key(key: str) -> str:
 # Chromatic tonic names for relabeling a transposed key. Every supported
 # key's tonic maps to a pitch class; the reverse tables spell each major
 # and minor key the way KEYS and RELATIVE_MAJOR name it.
-_KEY_PC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "Eb": 3, "E": 4, "F": 5,
-           "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "Bb": 10,
-           "B": 11}
+_KEY_PC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
+           "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9,
+           "A#": 10, "Bb": 10, "B": 11, "Cb": 11}
 _PC_KEY = {0: "C", 1: "Db", 2: "D", 3: "Eb", 4: "E", 5: "F", 6: "F#",
            7: "G", 8: "Ab", 9: "A", 10: "Bb", 11: "B"}
 _PC_MINOR = {0: "Cm", 1: "C#m", 2: "Dm", 3: "Ebm", 4: "Em", 5: "Fm",
@@ -713,46 +715,70 @@ def _anchor(tok: str, who: str = "") -> tuple[str, str]:
     return base, "@" + at
 
 
-def _map_note_token(tok, fn, state):
-    kind, m, grace = _classify(tok)
-    pre = "+" if grace else ""
-    if kind == "tuplet":
-        inner, dur = m.group(1), m.group(2) or ""
-        parts = [_map_note_token(t, fn, state) for t in _tokenize(inner)]
-        return pre + "{" + " ".join(parts) + "}" + dur
-    if kind == "chord":
-        inner, dur, marks = m.group(1), m.group(2) or "", m.group(3) or ""
-        parts = []
-        for t in inner.split():
-            nm = NOTE_RE.match(t)
-            if not nm or nm.group(1) == "r":
-                raise CompositionError(
-                    f"{state['who']}: bad chord member '{t}' in {tok}")
-            parts.append(_apply(nm, fn, state, dur=""))
-        return pre + "[" + " ".join(parts) + "]" + dur + marks
-    if m is None:
+def _trill_acc(marks: str) -> str | None:
+    """None when `marks` has no trill; '' for plain '%'; else the
+    explicit accidental ('#', 'b', 'n', '##', 'bb') written after '%'."""
+    if "%" not in marks:
+        return None
+    if marks.count("%") > 1:
         raise CompositionError(
-            f"{state['who']}: unrecognized token '{tok}'." + _suggest(tok))
-    if m.group(1) == "r":
-        return tok
-    return pre + _apply(m, fn, state, dur=(m.group(4) or ""))
+            f"duplicate trill mark '%' in '{marks}'")
+    m = re.search(r"%(##|bb|#|b|n)?", marks)
+    return (m.group(1) or "") if m else ""
 
 
-def _apply(nm, fn, state, dur):
+def _apply(nm, fn, state, dur, marks_fn=None):
     letter, acc, octv = nm.group(1), nm.group(2), nm.group(3)
     if octv:
         state["oct"] = int(octv)
     nl, na, no = fn(letter, acc or "", state["oct"])
     marks = nm.group(5) or ""
+    if marks_fn is not None and marks:
+        marks = marks_fn(letter, acc or "", state["oct"], marks)
     return f"{nl}{na}{no}{dur}{marks}"
 
 
-def _transform(frag, fn, who):
+def _check_octave(octave: int, who: str) -> int:
+    if isinstance(octave, bool) or not isinstance(octave, int) or not (
+            0 <= octave <= 9):
+        raise CompositionError(f"{who}: octave is an integer 0-9 (got "
+                               f"{octave!r})")
+    return octave
+
+
+def _transform(frag, fn, who, octave: int = 4, marks_fn=None):
     """Rewrite every pitch of a fragment through fn(letter, accidental,
     octave); `who` names the transform in an error. Barlines, dynamics,
     pedal and meter marks pass through, an onset anchor stays on its
     note, and a token that is none of these is an error."""
-    state = {"oct": 4, "who": who}
+    state = {"oct": _check_octave(octave, who), "who": who,
+             "marks_fn": marks_fn}
+
+    def map_tok(tok):
+        kind, m, grace = _classify(tok)
+        pre = "+" if grace else ""
+        if kind == "tuplet":
+            inner, dur = m.group(1), m.group(2) or ""
+            parts = [map_tok(t) for t in _tokenize(inner)]
+            return pre + "{" + " ".join(parts) + "}" + dur
+        if kind == "chord":
+            inner, dur, marks = m.group(1), m.group(2) or "", m.group(3) or ""
+            parts = []
+            for t in inner.split():
+                nm = NOTE_RE.match(t)
+                if not nm or nm.group(1) == "r":
+                    raise CompositionError(
+                        f"{who}: bad chord member '{t}' in {tok}")
+                parts.append(_apply(nm, fn, state, dur=""))
+            return pre + "[" + " ".join(parts) + "]" + dur + marks
+        if m is None:
+            raise CompositionError(
+                f"{who}: unrecognized token '{tok}'." + _suggest(tok))
+        if m.group(1) == "r":
+            return tok
+        return pre + _apply(m, fn, state, dur=(m.group(4) or ""),
+                            marks_fn=marks_fn)
+
     out = []
     for tok in _tokenize(frag):
         if _classify(tok)[0] in ("bar", "dyn", "cresc", "pedal", "meter",
@@ -760,34 +786,34 @@ def _transform(frag, fn, who):
             out.append(tok)
             continue
         base, anchor = _anchor(tok, who)
-        out.append(_map_note_token(base, fn, state) + anchor)
+        out.append(map_tok(base) + anchor)
     return " ".join(out)
 
 
-def shift(frag: str, degrees: int) -> str:
+def shift(frag: str, degrees: int, *, octave: int = 4) -> str:
     """Transpose every pitch in the fragment by N diatonic steps.
     Explicit alterations (#, b, n) travel with their scale degree."""
-    def fn(letter, acc, octave):
-        idx = octave * 7 + LETTERS.index(letter) + degrees
+    def fn(letter, acc, octv):
+        idx = octv * 7 + LETTERS.index(letter) + degrees
         return LETTERS[idx % 7], acc, idx // 7
-    return _transform(frag, fn, "shift")
+    return _transform(frag, fn, "shift", octave=octave)
 
 
 MIRROR_ACC = {"": "", "n": "n", "#": "b", "b": "#", "##": "bb", "bb": "##"}
 
 
-def invert(frag: str, axis: str = "g4") -> str:
+def invert(frag: str, axis: str = "g4", *, octave: int = 4) -> str:
     """Invert the fragment diatonically about the given axis pitch.
     Alterations are mirrored: a raised degree inverts to a lowered one."""
     am = NOTE_RE.match(axis)
     if not am:
         raise CompositionError(f"invert: bad axis '{axis}'")
     a_idx = int(am.group(3) or 4) * 7 + LETTERS.index(am.group(1))
-    def fn(letter, acc, octave):
-        idx = octave * 7 + LETTERS.index(letter)
+    def fn(letter, acc, octv):
+        idx = octv * 7 + LETTERS.index(letter)
         idx = 2 * a_idx - idx
         return LETTERS[idx % 7], MIRROR_ACC[acc], idx // 7
-    return _transform(frag, fn, "invert")
+    return _transform(frag, fn, "invert", octave=octave)
 
 
 # Letter steps that spell a transposition of N semitones (0-11): a minor
@@ -797,7 +823,8 @@ _SEMI_STEPS = {0: 0, 1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 5, 9: 5,
 _ALTER = {-2: "bb", -1: "b", 0: "n", 1: "#", 2: "##"}
 
 
-def transpose(frag: str, semitones: int, key: str = "C") -> str:
+def transpose(frag: str, semitones: int, key: str = "C", *,
+              octave: int = 4) -> str:
     """Transpose every pitch in the fragment by N semitones, chromatic
     where shift() is diatonic. `key` is the signature the fragment is
     read in (letters without an accidental take it). Results are spelled
@@ -809,20 +836,31 @@ def transpose(frag: str, semitones: int, key: str = "C") -> str:
     steps = (_SEMI_STEPS[mag % 12] + 7 * (mag // 12)) * (1 if semitones >= 0
                                                           else -1)
 
-    def fn(letter, acc, octave):
-        target = 12 * (octave + 1) + _pc(letter, acc, sig) + semitones
-        idx = octave * 7 + LETTERS.index(letter) + steps
+    def fn(letter, acc, octv):
+        target = 12 * (octv + 1) + _pc(letter, acc, sig) + semitones
+        idx = octv * 7 + LETTERS.index(letter) + steps
         nl, no = LETTERS[idx % 7], idx // 7
         alter = target - (12 * (no + 1) + STEP[nl])
         if alter not in _ALTER:
             raise CompositionError(
-                f"transpose: {letter}{acc}{octave} by {semitones} cannot be "
+                f"transpose: {letter}{acc}{octv} by {semitones} cannot be "
                 f"spelled on {nl.upper()}")
         return nl, _ALTER[alter], no
-    return _transform(frag, fn, "transpose")
+
+    def marks_fn(letter, _acc, octv, marks):
+        tacc = _trill_acc(marks)
+        if not tacc:
+            return marks
+        idx = octv * 7 + LETTERS.index(letter) + 1
+        ul, uo = LETTERS[idx % 7], idx // 7
+        _, ua, _ = fn(ul, tacc, uo)
+        return re.sub(r"%(?:##|bb|#|b|n)?", "%" + ua, marks, count=1)
+
+    return _transform(frag, fn, "transpose", octave=octave,
+                      marks_fn=marks_fn)
 
 
-def double(frag: str, degrees: int = 7) -> str:
+def double(frag: str, degrees: int = 7, *, octave: int = 4) -> str:
     """Double every note of the fragment a diatonic interval away: 7 adds
     the octave above, -7 the octave below, -2 a third below, -5 a sixth
     below. An octave keeps the note's accidental, so it is exact; a
@@ -834,7 +872,7 @@ def double(frag: str, degrees: int = 7) -> str:
     if degrees == 0:
         raise CompositionError("double: degrees must not be 0")
     exact = degrees % 7 == 0
-    state = {"oct": 4}
+    state = {"oct": _check_octave(octave, "double")}
 
     def members(nm):
         """The note and its double, low to high, octaves written out."""
@@ -1220,7 +1258,7 @@ def _timed(frag: str, key: str) -> list:
 
 
 def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
-              span: int = 12, bass: str | None = None,
+              span: int | None = None, bass: str | None = None,
               slots: str | float = "bar",
               min_beats: float = 0.0) -> str:
     """Voice a melody as chords, string to string: each note of `frag`
@@ -1228,20 +1266,24 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
     notes, the others drawn from the chord symbol sounding under it (one
     per bar, half bar, or `slots` beats; '.' repeats and '*N'
     multiplies, as in harmony()) within
-    `span` semitones below. The added notes are chosen over the whole
+    `span` semitones below (12 for two or three voices, widening up to a
+    tenth for four voices so triad doublings have room for contrary and
+    oblique motion). The added notes are chosen over the whole
     passage by dynamic programming so that, wherever the chords leave a
     choice, no two voices, and no voice against `bass` (a fragment of
     the bass line, which they stay above), move in consecutive fifths or
     octaves; the inner voices move as little as they can; each chord
-    keeps its third and avoids doubling. Four voices drawn from a triad
-    must double a tone, and a doubled line moves in octaves with the
-    line it doubles. A tied note keeps its chord. Rests, graces, chords,
-    tuplets, trilled notes, notes shorter than `min_beats`, and marks
-    pass through. `key` is the
+    keeps its third and avoids doubling. A tied note keeps its chord.
+    Rests, graces, chords, tuplets, trilled notes, notes shorter than
+    `min_beats`, and marks pass through. `key` is the
     signature the fragment is read in, and spells the added notes (with
     explicit accidentals)."""
     if voices < 2:
         raise CompositionError("harmonize: voices is 2 or more")
+    if span is None:
+        span = 12 if voices <= 3 else min(24, 12 + 4 * (voices - 3))
+    elif isinstance(span, bool) or not isinstance(span, int) or span < 1:
+        raise CompositionError("harmonize: span is a positive integer")
     if not _real(min_beats) or min_beats < 0:
         raise CompositionError("harmonize: min_beats is 0 or more")
     if slots not in ("bar", "half"):
@@ -1328,9 +1370,10 @@ def harmonize(frag: str, symbols: str, key: str = "C", voices: int = 3,
                     cost += 3
                 cost += 2 * (len(combo) + 1 - len(held))
                 # a second against the melody grates; between inner voices it
-                # is only close
+                # is only close; beyond an octave, prefer compact hand spans
                 cost += 4 * (p - combo[-1] < 3) + sum(
                     1 for a, b in zip(combo, combo[1:]) if b - a < 3)
+                cost += 0.2 * max(0, p - combo[0] - 12)
                 opts.append((combo, cost))
         options.append(opts or [((), 0.0)])
 
@@ -2218,7 +2261,8 @@ class Voice:
         hold = "^" in marks        # a fermata: time stretches under it
         if hold:
             gate = 1.0
-        if "%" in marks:
+        tacc = _trill_acc(marks)
+        if tacc is not None:
             if len(pitches) != 1:
                 raise CompositionError("trill '%' works on single notes")
             self.song._check_settings()
@@ -2232,19 +2276,28 @@ class Voice:
             if k % 2 == 0:
                 k -= 1          # alternation ends upper → main, no stutter
             main = pitches[0]
-            upper = self._diatonic_upper(main)
-            if upper > self.song.pitch_hi:
-                raise CompositionError(
-                    f"voice '{self.name}': trill on MIDI {main} alternates "
-                    f"with MIDI {upper}, outside the instrument range "
-                    f"{self.song.pitch_lo}-{self.song.pitch_hi}")
             main_sp = up_sp = None
             if spell:                   # the neighbor is the next letter up
                 letter, _alter, octv = spell[0]
                 idx = LETTERS.index(letter) + 1
                 nl, no = LETTERS[idx % 7], octv + idx // 7
                 main_sp = spell
+                if tacc:
+                    upper = 12 * (no + 1) + _pc(nl, tacc, self.key)
+                else:
+                    upper = self._diatonic_upper(main)
                 up_sp = [(nl, upper - 12 * (no + 1) - STEP[nl], no)]
+            else:
+                upper = self._diatonic_upper(main)
+            if upper <= main:
+                raise CompositionError(
+                    f"voice '{self.name}': trill neighbor MIDI {upper} must "
+                    f"sit above principal MIDI {main}")
+            if upper > self.song.pitch_hi:
+                raise CompositionError(
+                    f"voice '{self.name}': trill on MIDI {main} alternates "
+                    f"with MIDI {upper}, outside the instrument range "
+                    f"{self.song.pitch_lo}-{self.song.pitch_hi}")
             for i in range(k - 1):
                 self.notes.append(Note([main if i % 2 == 0 else upper],
                                        unit, max(20, vel - 6), gate=0.9,
@@ -3457,7 +3510,7 @@ class Song:
         self._dirty()
 
     @classmethod
-    def from_midi(cls, path: str, grid: int | None = 12,
+    def from_midi(cls, path: str, grid: int | None = 48,
                   section: str = "MIDI") -> "Song":
         """Read a Standard MIDI File into a Song, so its harmony,
         counterpoint, dissonance, and motifs can be examined with
@@ -3469,9 +3522,10 @@ class Song:
         overlaps the one before it goes to another voice. A voice takes
         its track's name, the further voices of a track numbered from 2
         (rh, rh2), and in a single-track file its channel's (ch1). Onsets
-        and lengths snap to 1/`grid` of a beat, so 12 keeps sixteenths
-        and triplets, and a note shorter than that takes one step;
-        grid=None keeps the file's own resolution, every tick. The
+        and lengths snap to 1/`grid` of a beat, so 48 keeps everything
+        from whole notes through sixty-fourths, triplets, and sextuplets,
+        and a note shorter than a step takes one; grid=None keeps the
+        file's own resolution, every tick. The
         piece ends at its last release or at the end of its tracks,
         whichever is later, filled out to the barline when that is
         within a beat. The first track's name is the title; the first
@@ -3479,9 +3533,9 @@ class Song:
         change of meter on a barline becomes time_change(), a later tempo
         a tempo_change() at its beat, the sustain pedal notated ped and
         lift marks, and channel 10 a drum voice. The notes enter as raw
-        Note objects, each keeping its own velocity, so notation
-        validation does not apply and saving the song again gives back
-        the file's notes to the grid."""
+        Note objects, each keeping its own velocity and gate, so saving
+        the song again gives back the file's notes to the grid while
+        to_lilypond() reads their recovered written lengths."""
         try:                           # titles and names: UTF-8 where the
             mid = mido.MidiFile(path, charset="utf-8")     # file is, else
         except UnicodeDecodeError:                         # Latin-1
@@ -3530,10 +3584,11 @@ class Song:
                 close(ch, note, tick)
             ends.append(tick)
 
-        pcs = dict(_KEY_PC, **{"D#": 3, "A#": 10, "Cb": 11, "Fb": 4,
-                               "E#": 5, "B#": 0})
+        pcs = dict(_KEY_PC, **{"Fb": 4, "E#": 5, "B#": 0})
 
         def known(key):
+            if key in KEYS or key in RELATIVE_MAJOR:
+                return key
             minor = key.endswith("m")
             root = key[:-1] if minor else key
             if root not in pcs:
@@ -3616,24 +3671,36 @@ class Song:
                     nxt = events[ei + 1][0] if ei + 1 < len(events) else last
                     full, gate = span, 1.0
                     gap_span = nxt - at
-                    exact_tup = (grid % 3 == 0 and gap_span == span
-                                 and span in (grid // 3, 2 * grid // 3))
-                    if grid != tpb:
-                        gb = round(gap_span / grid, 6)
-                        if (gb in (0.25, 0.5, 1.0) and at % gap_span == 0
-                                and 0.3 <= span / gap_span <= 0.55):
-                            full, gate = gap_span, span / gap_span
-                        elif (round(span / grid, 6) not in _LY_DUR
-                              and not exact_tup):
-                            for cand in range(span + 1,
-                                              min(gap_span, 4 * grid) + 1):
-                                b = round(cand / grid, 6)
-                                is_tup = (cand == gap_span and grid % 3 == 0
-                                          and cand % (grid // 3) == 0)
-                                if (b in _LY_DUR or is_tup) and (
-                                        span / cand >= 0.8):
-                                    full, gate = cand, span / cand
-                                    break
+                    tup_divs = tuple(d for d in (3, 5, 6, 7, 9, 12)
+                                     if grid % d == 0)
+                    exact_tup = (gap_span == span and any(
+                        span % (grid // d) == 0 and span <= 2 * (grid // d)
+                        for d in tup_divs))
+                    gap_is_tup = (gap_span > 0 and any(
+                        gap_span % (grid // d) == 0
+                        and gap_span <= 2 * (grid // d)
+                        for d in tup_divs))
+                    gb = round(gap_span / grid, 6)
+                    micro_gap = (0 < gap_span - span
+                                 and (gap_span - span) / grid < 0.0625 - 1e-6)
+                    if (gb in (0.125, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0)
+                            and gap_span > 0 and at % gap_span == 0
+                            and 0.3 <= span / gap_span <= 0.55):
+                        full, gate = gap_span, span / gap_span
+                    elif (micro_gap and (gb in _LY_DUR or gap_is_tup)
+                          and span / gap_span >= 0.8):
+                        full, gate = gap_span, span / gap_span
+                    elif (round(span / grid, 6) not in _LY_DUR
+                          and not exact_tup):
+                        for cand in range(span + 1,
+                                          min(gap_span, 4 * grid) + 1):
+                            b = round(cand / grid, 6)
+                            is_tup = (cand == gap_span and any(
+                                cand % (grid // d) == 0 for d in tup_divs))
+                            if (b in _LY_DUR or is_tup) and (
+                                    span / cand >= 0.8):
+                                full, gate = cand, span / cand
+                                break
                     vels = [struck[p] for p in ps]
                     v.notes.append(Note(ps, full / grid, max(vels), gate=gate,
                                         vels=vels if len(set(vels)) > 1
@@ -4697,10 +4764,15 @@ class Song:
                             "beats": round(b - a, 6), "chord": chord})
         return out
 
-    def to_lilypond(self, path: str | None = None) -> str:
+    def to_lilypond(self, path: str | None = None, *,
+                    piano: bool | None = None) -> str:
         """Engrave the song as LilyPond source: a text score that both
-        diffs and typesets. One staff per voice role, concatenated in
-        arrangement order, carrying key, time and its changes, tempo,
+        diffs and typesets. Multi-voice solo piano scores (two hands, or
+        three-hand/fugato/MIDI-imported layers on program 0, channel 0
+        with at most four simultaneous voices per hand) fold onto a
+        two-staff PianoStaff using LilyPond polyphony; pass piano=True
+        to force a two-staff PianoStaff or piano=False for one staff per
+        voice role. Carries key, time and its changes, tempo,
         pickups, notes, chords, rests, ties, dots, tuplets of any size
         and nesting, grace notes, and staccato, fermata, and arpeggio
         marks; a note that crosses a barline is split there and tied,
@@ -5081,15 +5153,27 @@ class Song:
                     j, total = i, 0.0
                     while j < len(notes):
                         total += notes[j].beats
-                        if "%" in notes[j].marks:
+                        if _trill_acc(notes[j].marks) is not None:
                             break
                         j += 1
                     last_note = notes[min(j, len(notes) - 1)]
                     attack, release = ("", "") if v.drums else marks(last_note)
-                    out.append(held(lambda fl, n=n: pitch_names(n, fl)[0],
-                                    pos, total,
-                                    attack + after(i, pos) + "\\trill",
-                                    release, last_note.tie))
+                    tacc = _trill_acc(last_note.marks) or ""
+                    if tacc and i + 1 < len(notes) and notes[i + 1].pitches:
+                        aux = pitch_names(notes[i + 1], flat)[0]
+                        trilled = held(
+                            lambda fl, n=n: "\\pitchedTrill "
+                            + pitch_names(n, fl)[0],
+                            pos, total,
+                            attack + after(i, pos)
+                            + f"\\startTrillSpan {aux}",
+                            release, last_note.tie)
+                        out.append(trilled + " s1*0\\stopTrillSpan")
+                    else:
+                        out.append(held(lambda fl, n=n: pitch_names(n, fl)[0],
+                                        pos, total,
+                                        attack + after(i, pos) + "\\trill",
+                                        release, last_note.tie))
                     pos += total
                     i = j + 1
                     continue
@@ -5148,8 +5232,159 @@ class Song:
                 out.append("s1*0\\sustainOff")  # piece's end closes the last
             return " ".join(out)
 
+        _UPPER_ROLES = {"rh", "right", "treble", "soprano", "sop", "piccolo",
+                        "picc", "filigree", "fil", "hi", "top", "sparkle",
+                        "galop", "bells", "bell", "cimbalom", "wave"}
+        _LOWER_ROLES = {"lh", "left", "bass", "lo", "low", "counter",
+                        "trombone", "baritone", "aria"}
+        _VOICE_CMDS = ("\\voiceOne ", "\\voiceTwo ", "\\voiceThree ",
+                       "\\voiceFour ")
+
+        def voice_median(v):
+            ps = sorted(p for n in v.notes for p in n.pitches)
+            return ps[len(ps) // 2] if ps else None
+
+        def split_hands(sec):
+            """Partition a section's non-drum voices into (upper, lower)
+            grand-staff lists, sorted high-to-low within each hand."""
+            up, lo = [], []
+            for v in sec.voices:
+                if v.drums:
+                    continue
+                role = v.name.split(".", 1)[1].lower()
+                base = re.sub(r"\d+_*$", "", role)
+                med = voice_median(v)
+                if base in _UPPER_ROLES:
+                    up.append((med, v))
+                elif base in _LOWER_ROLES:
+                    lo.append((med, v))
+                elif base == "alto":
+                    (up if med is None or med >= 55 else lo).append((med, v))
+                else:
+                    (up if (med if med is not None else 60) >= 57
+                     else lo).append((med, v))
+            if not lo and len(up) >= 2:
+                with_p = [(m, v) for m, v in up if m is not None]
+                if with_p:
+                    low_m, low_v = min(with_p, key=lambda x: x[0])
+                    if low_m < 64:
+                        up = [(m, v) for m, v in up if v is not low_v]
+                        lo.append((low_m, low_v))
+            elif not up and len(lo) >= 2:
+                with_p = [(m, v) for m, v in lo if m is not None]
+                if with_p:
+                    hi_m, hi_v = max(with_p, key=lambda x: x[0])
+                    if hi_m >= 55:
+                        lo = [(m, v) for m, v in lo if v is not hi_v]
+                        up.append((hi_m, hi_v))
+            up.sort(key=lambda x: -(x[0] if x[0] is not None else 72))
+            lo.sort(key=lambda x: -(x[0] if x[0] is not None else 48))
+            return [v for _m, v in up], [v for _m, v in lo]
+
+        def silent_section(anac, grid, keys_at, meters_at):
+            rests = [f"R{length(anac)}"] if anac else []
+            run, count = None, 0
+            for start, beats, number, _time in grid:
+                if number < 1:
+                    continue
+                mark = ((keys_at[start][0] if start in keys_at else "")
+                        + meters_at.get(start, ""))
+                if run is not None and (mark or beats != run[1]):
+                    rests.append(run[0] + f"R{length(run[1])}"
+                                 + (f"*{count}" if count > 1 else ""))
+                    run, count = None, 0
+                if run is None:
+                    run = (mark, beats)
+                count += 1
+            if run is not None:
+                rests.append(run[0] + f"R{length(run[1])}"
+                             + (f"*{count}" if count > 1 else ""))
+            return " ".join(rests)
+
+        pitched_voices = [v for name in order
+                          for v in self.sections[name].voices if not v.drums]
+        fold_piano = False
+        if piano is True:
+            fold_piano = bool(pitched_voices)
+        elif (piano is None and not drum_roles and len(roles) > 2
+              and pitched_voices
+              and all(v.program == 0 and v.channel == 0
+                      for v in pitched_voices)):
+            splits = [split_hands(self.sections[n]) for n in set(order)]
+            base_roles = {re.sub(r"\d+_*$", "", r.lower()) for r in roles}
+            known_piano = base_roles <= (
+                _UPPER_ROLES | _LOWER_ROLES
+                | {"alto", "tenor", "voice", "melody", "song", "chant",
+                   "harp", "ch", "t"})
+            cap = 64 if known_piano else 4
+            fold_piano = (any(lo for _up, lo in splits)
+                          and all(len(up) <= cap and len(lo) <= cap
+                                  for up, lo in splits))
+
         staves = []
-        for r_index, role in enumerate(roles):
+        if fold_piano:
+            hand_parts = [[], []]
+            for index, name in enumerate(order):
+                sec = self.sections[name]
+                kn = sec._key_at(1)
+                flat = KEYS.get(_resolve_key(kn), (0, "#"))[1] == "b"
+                sec_len = sec.length_beats()
+                grid = sec.bar_grid(sec_len)
+                anac = sec._anacrusis_of(sec_len)
+                bars = [g[0] for g in grid if g[0] > 0]
+                last_sec = index == len(order) - 1
+                up, lo = split_hands(sec)
+                tempo_hand = 0 if up else 1
+                for h_idx, hv in enumerate((up, lo)):
+                    meters_at = meter_marks(sec, grid)
+                    keys_at = key_marks(sec, grid, False)
+                    seg = head(kn, sec.time_sig, False)
+                    if anac:
+                        seg += f"\\partial {length(anac)} "
+                    if not hv:
+                        t_at = (tempo_marks[index]
+                                if h_idx == tempo_hand and not (up or lo)
+                                else {})
+                        lead = "".join(t_at[b] for b in sorted(t_at))
+                        seg += lead + silent_section(anac, grid, keys_at,
+                                                     meters_at)
+                    elif len(hv) == 1:
+                        t_at = (tempo_marks[index]
+                                if h_idx == tempo_hand else {})
+                        seg += body(hv[0], flat, t_at, meters_at, keys_at,
+                                    bars, last_sec)
+                    else:
+                        sub = []
+                        for vi, v in enumerate(hv):
+                            t_at = (tempo_marks[index]
+                                    if h_idx == tempo_hand and vi == 0 else {})
+                            m_at = meters_at if vi == 0 else {}
+                            k_at = (keys_at if vi == 0
+                                    else {b: ("", fl)
+                                          for b, (_c, fl) in keys_at.items()})
+                            vcmd = _VOICE_CMDS[min(vi, len(_VOICE_CMDS) - 1)]
+                            vb = body(v, flat, t_at, m_at, k_at, bars,
+                                      last_sec)
+                            prefix = "" if vi == 0 else "\\new Voice "
+                            sub.append(f"{prefix}{{ {vcmd}{vb} }}")
+                        seg += "<< " + " ".join(sub) + " >> \\oneVoice"
+                    hand_parts[h_idx].append(seg)
+            piano_pair = [
+                '  \\new Staff \\with { instrumentName = "rh" } {\n'
+                '    ' + " ".join(hand_parts[0]) + "\n  }",
+                '  \\new Staff \\with { instrumentName = "lh" } {\n'
+                '    \\clef bass ' + " ".join(hand_parts[1]) + "\n  }",
+            ]
+            staves.append(
+                "  \\new PianoStaff <<\n"
+                + "\n".join("  " + x.replace("\n", "\n  ")
+                            for x in piano_pair)
+                + "\n  >>")
+            iter_roles = [r for r in roles if r in drum_roles]
+        else:
+            iter_roles = roles
+
+        for r_index, role in enumerate(iter_roles):
             drums = role in drum_roles
             parts = []
             for index, name in enumerate(order):
@@ -5167,29 +5402,13 @@ class Song:
                 if anac:
                     seg += f"\\partial {length(anac)} "
                 if v is None:
-                    rests = [f"R{length(anac)}"] if anac else []
-                    run, count = None, 0
-                    for start, beats, number, _time in grid:
-                        if number < 1:
-                            continue
-                        mark = ((keys_at[start][0] if start in keys_at else "")
-                                + meters_at.get(start, ""))
-                        if run is not None and (mark or beats != run[1]):
-                            rests.append(run[0] + f"R{length(run[1])}"
-                                         + (f"*{count}" if count > 1 else ""))
-                            run, count = None, 0
-                        if run is None:
-                            run = (mark, beats)
-                        count += 1
-                    if run is not None:
-                        rests.append(run[0] + f"R{length(run[1])}"
-                                     + (f"*{count}" if count > 1 else ""))
-                    seg += " ".join(rests)
+                    seg += silent_section(anac, grid, keys_at, meters_at)
                 else:
                     # tempo marks ride on the first role present here
-                    carrier = next(r for r in roles
-                                   if any(x.name.split(".", 1)[1] == r
-                                          for x in sec.voices))
+                    carrier = (None if fold_piano else next(
+                        r for r in iter_roles
+                        if any(x.name.split(".", 1)[1] == r
+                               for x in sec.voices)))
                     seg += body(v, flat,
                                 tempo_marks[index] if role == carrier else {},
                                 meters_at, keys_at,
@@ -5209,7 +5428,8 @@ class Song:
                 f'{_ly_string(role)} }} {mode}{{\n'
                 f'    {clef}' + " ".join(parts) + "\n  }")
         # two pitched staves and nothing else are one piano's two hands
-        if len(staves) == 2 and not drum_roles:
+        if (not fold_piano and piano is not False and len(staves) == 2
+                and not drum_roles):
             staves = ["  \\new PianoStaff <<\n"
                       + "\n".join("  " + x.replace("\n", "\n  ") for x in staves)
                       + "\n  >>"]
@@ -5311,7 +5531,7 @@ REPEAT c4e*4   (c4e d4e)*3   (c4w |)*8      tokens or groups, barlines allowed
 CHORD  [c4 e g]h   TUPLET {c d e}q or {[c4 e4] d4}q   GRACE +d5   TIE c5h~
         tuplets nest: {c4 {d4 e4 f4} g4}q
 MARKS  > accent  ' stacc  _ legato  ^ fermata (holds time; rh^ = pause)
-        & roll  % trill
+        & roll  % trill (%# %b %n alter the upper neighbor)
 PEDAL  ped (press, or change at the next note)   lift (release)
 DYN    !ppp !pp !p !mp !mf !f !ff !fff   cresc/dim toward next !dyn
 BAR    | must be exactly full (pickup= allows short OR full first bar)
@@ -5352,7 +5572,7 @@ CHORDS song.chords(per="beat"|"half"|"bar") names what sounds: check the
 RUBS   song.rubs(only=, min_beats=0.5)   notes of two voices a minor 2nd,
        major 7th, or minor 9th apart ringing together, pedal included
 FIND   song.find(frag)   each place a motif sounds, at any transposition
-MIDI   Song.from_midi(path, grid=12)   a MIDI file as a Song to analyze;
+MIDI   Song.from_midi(path, grid=48)   a MIDI file as a Song to analyze;
        grid=None keeps every tick
 SECTION .voice(name,vel,octave,program,channel,absolute=) .drums(name,vel)
         .pedal("bar"|"half"|N) .soft() .rubato(...) .swing(amount, unit)
@@ -5598,12 +5818,19 @@ def _test():
     print("tests passed")
 
 
-if __name__ == "__main__":
-    if "--test" in sys.argv:
+def main(argv: list[str] | None = None) -> None:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if "--test" in args:
         _test()
-    elif "--guide" in sys.argv:
+    elif "--guide" in args:
         print(GUIDE)
-    elif "--cheatsheet" in sys.argv:
+    elif "--cheatsheet" in args:
         print(CHEATSHEET)
+    elif "--version" in args:
+        print(__version__)
     else:
         print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

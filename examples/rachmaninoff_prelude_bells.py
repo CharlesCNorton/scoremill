@@ -79,7 +79,7 @@ lh[4] = "!f " + lh[4]
 lh[5] = "cresc " + lh[5]
 lh[7] = "!ff " + lh[7]
 B.voice("lh").bars(" | ".join(lh) + " |")
-B.pedal("bar")
+B.pedal("half")
 B.rubato(0.05, phrase=2, shape="arch")
 s.tempo_change("B", 1, 96)
 

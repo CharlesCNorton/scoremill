@@ -117,7 +117,7 @@ L2.voice("tenor").bars(join(dyn(
      for v in V], {0: "!f", 6: "dim", 7: "!mf", 8: "cresc", 12: "!ff",
                    14: "dim", 15: "!mf"})))
 L2.voice("bass").bars("!p " + join([BASS[h][0] + "w" for h in VH]))
-L2.pedal("half")
+L2.pedal(1)
 L2.rubato(0.05, phrase=2, shape="cradle")
 s.tempo_change("LASSAN2", 1, 64)
 s.ritardando("LASSAN2", 15, 17, 50)

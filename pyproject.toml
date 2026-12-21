@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scoremill"
-version = "0.8.3"
+version = "0.8.4"
 description = "Text-notation MIDI composition library designed for language-model agents"
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,11 @@ classifiers = [
 [project.optional-dependencies]
 play = ["python-rtmidi>=1.5"]
 mcp = ["mcp>=1.0"]
+
+[project.scripts]
+scoremill = "scoremill:main"
+scoremill-jukebox = "jukebox:main"
+scoremill-mcp = "mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/CharlesCNorton/scoremill"

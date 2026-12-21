@@ -58,9 +58,10 @@ pip install git+https://github.com/CharlesCNorton/scoremill   # current source
 ```
 
 Or copy `scoremill.py` into your project — it is a single file — or
-`pip install -e .` from a clone. The package installs three modules:
-`scoremill`, the library; `jukebox`, the player (`python -m jukebox`);
-and `mcp_server`, the MCP server (`python -m mcp_server`).
+`pip install -e .` from a clone. The package installs three modules and
+their command-line entry points: `scoremill` (`scoremill`), `jukebox`
+(`scoremill-jukebox` or `python -m jukebox`), and `mcp_server`
+(`scoremill-mcp` or `python -m mcp_server`).
 
 ## Sixty seconds
 
@@ -112,7 +113,7 @@ strains need no string-joining helpers.
 | Tuplet | `{c4 d4 e4}q`, `{[c4 e4] d4}q`, `{c4 {d4 e4 f4} g4}q` | members divide the span equally; a member may be a chord, or a tuplet of its own that divides the member's share |
 | Grace | `+d5` | sounds just before the next note; stackable |
 | Tie | `c5h~` | the next note must repeat the pitch (validated); a tie on a voice's last note is laissez vibrer |
-| Marks | `>` accent · `'` staccato · `_` legato · `^` fermata · `&` roll · `%` trill | after the duration; a fermata holds the moment, stretching time by `Song(fermata=)` (on a rest, `rh^`, it is a general pause); trill rate is configurable on `Song` |
+| Marks | `>` accent · `'` staccato · `_` legato · `^` fermata · `&` roll · `%` trill | after the duration; `%#`, `%b`, and `%n` alter the trill's upper neighbor; a fermata holds the moment, stretching time by `Song(fermata=)` (on a rest, `rh^`, it is a general pause); trill rate is configurable on `Song` |
 | Pedal | `ped`, `lift` | `ped` presses the sustain pedal at the next note, or changes it there; `lift` releases it; a section ends lifted |
 | Dynamics | `!ppp !pp !p !mp !mf !f !ff !fff`, `cresc`, `dim` | sticky; cresc/dim interpolate to the next mark, which must exist (validated), and keep accents |
 | Barline | `\|` | asserts the bar is exactly full; `Song(pickup=N)` allows a short first bar, and bars then count from the first downbeat |
@@ -550,8 +551,9 @@ perform it on a connected MIDI output.
 renders each script once (the "running a script writes its `.mid`"
 contract, so a script that builds several songs contributes several
 tracks) and plays the results. From a pip install it runs as
-`python -m jukebox`, pointed at a folder with `--dir` or `--library`,
-since its default folder is a clone's `examples` directory.
+`scoremill-jukebox` (or `python -m jukebox`), pointed at a folder with
+`--dir` or `--library`, since its default folder is a clone's `examples`
+directory.
 
 With no flag it opens the GUI (tkinter): a searchable
 track list, play/stop/auto/loop, tempo/volume/voice, and a Local/Remote
@@ -619,15 +621,16 @@ findings, the rubs, the statements of a motif (`find_motif`), a saved
 MIDI file, the LilyPond source, the raw event stream, or the chord
 analysis (`harmony_analysis`). `analyze_midi` reads an existing MIDI
 file and returns its report, its chords, and optionally where a motif
-sounds. `transform`, `harmonize_melody`, `same_shape`, `chords`,
-`scale`, `note_pitch`, `note_name`, `chord_tone_below`, and `cheatsheet`
-cover the motif transforms and query
-helpers. A `CompositionError` comes back as `{"error": ...}`, as does a
-spec of the wrong shape, which names the entry it lacks.
+sounds. `play_song` and `stop_playback` audition a spec on a local MIDI
+output or a remote forwarder. `transform`, `harmonize_melody`,
+`same_shape`, `chords`, `scale`, `note_pitch`, `note_name`,
+`chord_tone_below`, and `cheatsheet` cover the motif transforms and
+query helpers. A `CompositionError` comes back as `{"error": ...}`, as
+does a spec of the wrong shape, which names the entry it lacks.
 
 ```
 pip install "scoremill[mcp]"
-claude mcp add --scope user scoremill -- python -m mcp_server
+claude mcp add --scope user scoremill -- scoremill-mcp
 ```
 
 From a clone, register `python /path/to/mcp_server.py` instead.

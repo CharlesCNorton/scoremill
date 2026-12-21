@@ -201,8 +201,12 @@ s.tempo_change("RECAP2", 1, 72)
 s.ritardando("RECAP2", 15, 17, 56)
 
 # ── CODA: Piu mosso ──
-up = " ".join(f"[{nm(p)} {nm(p + 12)}]s" for p in range(76, 92))
-down = " ".join(f"[{nm(p - 12)} {nm(p)}]s" for p in range(52, 36, -1))
+BELL_SURGE_RH = [69, 72, 76, 81, 72, 76, 81, 84,
+                 76, 80, 83, 88, 81, 84, 88, 93]
+BELL_SURGE_LH = [57, 52, 48, 45, 52, 48, 45, 40,
+                 52, 47, 44, 40, 45, 40, 36, 33]
+up = " ".join(f"[{nm(p)} {nm(p + 12)}]s" for p in BELL_SURGE_RH)
+down = " ".join(f"[{nm(p - 12)} {nm(p)}]s" for p in BELL_SURGE_LH)
 C = s.section("CODA")
 C.voice("rh").bars(
     "!f [a4 a5]h [g#4 g#5]h | [g4 g5]h [f#4 f#5]h | cresc [f4 f5]h [e4 e5]h |"

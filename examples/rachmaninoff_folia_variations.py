@@ -263,7 +263,7 @@ wave = v7.voice("wave", vel=30)
 wave.harmony(" ".join(HARM), octave=3, pattern="0 1 2 3 2", unit=0.2)
 v7.voice("bass").bars("!pp " + join(
     [OCT[h].split()[0].lstrip("[") + "h." for h in HARM]))
-v7.pedal("bar")
+v7.pedal(1)
 v7.soft()
 v7.rubato(0.06, phrase=2, shape="cradle")
 s.tempo_change("VAR7", 1, 58)

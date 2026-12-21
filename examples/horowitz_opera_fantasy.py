@@ -243,8 +243,12 @@ ST.pedal(1)
 s.tempo_change("STRETTA", 1, 150)
 
 # ── CODA ──
-up = [f"[{nm(p)} {nm(p + 12)}]s" for p in range(74, 90)]
-down = [f"[{nm(p - 12)} {nm(p)}]s" for p in range(50, 34, -1)]
+BRAVURA_RH = [62, 66, 69, 74, 66, 69, 74, 78,
+              69, 74, 78, 81, 74, 78, 81, 86]
+BRAVURA_LH = [50, 45, 42, 38, 45, 42, 38, 33,
+              50, 45, 42, 38, 45, 42, 38, 33]
+up = [f"[{nm(p)} {nm(p + 12)}]s" for p in BRAVURA_RH]
+down = [f"[{nm(p - 12)} {nm(p)}]s" for p in BRAVURA_LH]
 DC = "[dn5 f#5 an5 dn6]"
 AC = "[c#5 en5 gn5 an5]"
 CD = s.section("CODA", key="D", time="2/4")

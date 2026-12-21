@@ -1099,7 +1099,9 @@ def launch(src_dir, local_port=None, remote=None, library=None):
                      library=library).run()
 
 
-def main(argv):
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
     src_dir = DEFAULT_DIR
     port = None
     remote = None
@@ -1239,4 +1241,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

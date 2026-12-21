@@ -194,7 +194,7 @@ bs.voice("lh").bars(join(dyn([m.replace("q ", "q> ", 1) if m.startswith("[")
 bs.voice("rh").bars(join(dyn(
     [f"re [{HIGH[h]}]e' re [{HIGH[h]}]e' re [{HIGH[h]}]e'" for h in H1],
     {0: "!mf", 8: "cresc", 12: "!f"})))
-bs.pedal(1)
+bs.pedal(0.5)
 s.tempo_change("BASSE", 1, 132)
 
 # ── VALSE II: the lament in B-flat, sung, then for three hands ──
@@ -225,7 +225,7 @@ v2.voice("tenor").bars(join(["rh."] * 24 + dyn(
 v2.voice("lh").bars(join(
     dyn([waltz(b, c, "") for b, c in (W2[h] for h in H2 + HB2)], {0: "!p"})
     + dyn([octave_bass(W2[h][0], "Bb") + "h." for h in H2], {0: "!p"})))
-v2.pedal("bar")
+v2.pedal(1)
 v2.rubato(0.05, phrase=4, shape="cradle")
 s.tempo_change("VALSE2", 1, 112)
 s.ritardando("VALSE2", 39, 41, 90)
@@ -333,13 +333,13 @@ run = " ".join("{" + " ".join(run.split()[k:k + 6]) + "}q"
 cz = s.section("CADENZA", time="4/4")
 cz.voice("rh").bars(
     "!ff " + fall + " |"
-    " {g4 a4 bb4 c5 d5 eb5 f#5}q {g5 a5 bb5 c6 d6 eb6 f#6}q"
+    " ped {g4 a4 bb4 c5 d5 eb5 f#5}q {g5 a5 bb5 c6 d6 eb6 f#6}q"
     " {g6 f#6 eb6 d6 c6 bb5 a5}q {g5 f#5 eb5 d5 c5 bb4 a4}q |"
-    " !f d6w% | !ff [a4 eb5]h&^ [a5 eb6]h&^ | dim " + run + " !p an4q^ |")
+    " !f ped d6w% | !ff ped [a4 eb5]h&^ [a5 eb6]h&^ |"
+    " lift dim " + run + " !p ped an4q^ |")
 cz.voice("lh").bars(
     "!ff " + rise + " | [g1 d2 g2]w& | !f (d2s a2s)*8 |"
     " !ff [d1 d2]h^ [d1 a1 d2]h^ | dim rh. !p [d2 d3]q^ |")
-cz.pedal("bar")
 cz.rubato(0.06, phrase=1, shape="cradle")
 s.tempo_change("CADENZA", 1, 72)
 
@@ -356,7 +356,7 @@ rp.voice("lh").bars(join(
     dyn(waltz_lh, {0: "!ff"})
     + dyn([waltz(octave_bass(bass_of(h, i)), CHORD[h], "'>")
            for i, h in enumerate(HC)], {0: "!f", 4: "cresc", 7: "!fff"})))
-rp.pedal(1)
+rp.pedal(0.5)
 s.tempo_change("REPRISE1", 1, 144)
 
 

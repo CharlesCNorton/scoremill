@@ -68,7 +68,7 @@ theme.voice("rh").bars(MELODY, dynamics={
 })
 theme.voice("lh").bars([waltz(b, c) for b, _o, c in HARM],
                        dynamics={1: "!p"})
-theme.pedal("bar")
+theme.pedal(2)
 theme.rubato(0.06, phrase=4, shape="arch")
 
 # ── VARIATION: octaves and runs ──
@@ -83,7 +83,7 @@ var.voice("rh").bars(v, dynamics={
     1: "!mf", 9: "cresc", 12: "!f", 13: "dim", 16: "!mf",
 })
 var.voice("lh").bars([waltz(o, c) for _b, o, c in HARM], dynamics={1: "!mp"})
-var.pedal("bar")
+var.pedal(2)
 var.rubato(0.04, phrase=4, shape="arch")
 
 # ── EPISODE: scherzando in A-flat, repeated notes ──
@@ -184,7 +184,7 @@ ret.voice("rh").bars(
     " [f5 ab5 c6 f6]h. |")
 ret.voice("lh").bars([waltz(o, c) for _b, o, c in HARM],
                      dynamics={1: "!f", 12: "!ff"})
-ret.pedal("bar")
+ret.pedal(2)
 ret.rubato(0.03, phrase=4, shape="arch")
 
 # ── CODA: stretto and chromatic octaves ──

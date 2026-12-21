@@ -133,7 +133,7 @@ sixths[15] = "[g#4 b4 e5]q rq"
 v1.voice("rh").bars(join(dyn(sixths, {0: "!mf", 8: "cresc", 11: "!f",
                                       12: "dim", 15: "!mf"})))
 v1.voice("lh").bars("!mp " + join([habanera(h) for h in HARM]))
-v1.pedal("bar")
+v1.pedal(0.5)
 s.tempo_change("VAR1", 1, 96)
 
 # ── II: tenor melody under a repeated-note tremolo ──
@@ -158,7 +158,7 @@ v2.voice("tenor").bars(join(dyn([voiced(t, lambda x: [x - 24, x - 12])
                                  15: "!mf"})))
 v2.voice("bass").bars("!mp " + join([habanera(h, chord=False)
                                      for h in HARM]))
-v2.pedal("bar")
+v2.pedal("half")
 s.tempo_change("VAR2", 1, 92)
 
 # ── III: Adagio nocturne in E major ──
@@ -201,7 +201,7 @@ v4.voice("rh").bars(join(dyn([double_thirds(PLAIN[i], PCS[i])
                              {0: "!mf", 8: "cresc", 11: "!f", 12: "dim",
                               15: "!mf"})))
 v4.voice("lh").bars("!mf " + join([habanera(h, octave=True) for h in HARM]))
-v4.pedal(1)
+v4.pedal(0.5)
 s.tempo_change("VAR4", 1, 100)
 
 # ── V: music box, two octaves up the keyboard ──
@@ -235,7 +235,7 @@ DRIVE = {"E": ("[e1 e2]", "[b1 b2]", "g#3 b3 e4"),
 v6.voice("lh").bars("!f " + join([f"{DRIVE[h][0]}e [{DRIVE[h][2]}]e'"
                                   f" {DRIVE[h][1]}e [{DRIVE[h][2]}]e'"
                                   for h in HARM]))
-v6.pedal(1)
+v6.pedal(0.5)
 s.tempo_change("VAR6", 1, 138)
 
 # ── CODA ──
@@ -269,20 +269,18 @@ c1.pedal(1)
 s.tempo_change("CODA1", 1, 132)
 
 c2 = s.section("CODA2")
-up = [nm(76 + i) for i in range(16)]           # E5 rising chromatically
-down = [nm(52 - i) for i in range(16)]         # E3 falling chromatically
-run_rh = " ".join(f"[{u} {nm(76 + i + 12)}]s" for i, u in enumerate(up))
-run_lh = " ".join(f"[{nm(52 - i - 12)} {d}]s" for i, d in enumerate(down))
-rh_run = run_rh.split()
-lh_run = run_lh.split()
+PHRYG_UP = [64, 65, 68, 69, 71, 72, 74, 76, 76, 77, 80, 81, 83, 84, 86, 88]
+PHRYG_DN = [52, 50, 48, 47, 45, 44, 41, 40, 52, 50, 48, 47, 45, 44, 41, 40]
+rh_run = [f"[{nm(p)} {nm(p + 12)}]s" for p in PHRYG_UP]
+lh_run = [f"[{nm(p - 12)} {nm(p)}]s" for p in PHRYG_DN]
 F_CH, E_CH = "[f5 a5 c6 f6]", "[e5 g#5 b5 e6]"
 c2.voice("rh").bars(
-    "!ff " + " ".join(rh_run[:16]) + " | " + " ".join(rh_run[16:])
+    "!ff " + " ".join(rh_run[:8]) + " | " + " ".join(rh_run[8:])
     + " | !fff " + F_CH + "q& rq | " + E_CH + "q& rq |"
     f" {F_CH}e {E_CH}e {F_CH}e {E_CH}e | {F_CH}e {E_CH}e {F_CH}e {E_CH}e |"
     " [e4 g#4 b4 e5 g#5 b5 e6]q& rq | rh |")
 c2.voice("lh").bars(
-    "!ff " + " ".join(lh_run[:16]) + " | " + " ".join(lh_run[16:])
+    "!ff " + " ".join(lh_run[:8]) + " | " + " ".join(lh_run[8:])
     + " | !fff [f1 f2 c3 f3]q rq | [e1 e2 b2 e3]q rq |"
     " [f1 f2]e [e1 e2]e [f1 f2]e [e1 e2]e | [f1 f2]e [e1 e2]e [f1 f2]e [e1 e2]e |"
     " [e1 e2 b2 e3]q& rq | rh |")

@@ -52,6 +52,7 @@ SONG SPEC (the shape every build tool takes)
 """
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -130,7 +131,55 @@ def _build(spec: dict) -> Song:
             sec = s.sections[src].variant(sec_name,
                                           vel_scale=sd.get("vel_scale", 1.0))
             if sd.get("key"):
-                sec.key = sd["key"]
+                new_key = sd["key"]
+                scoremill._resolve_key(new_key)
+                old_key = sec._key_at(1)
+                old_root = old_key[:-1] if old_key.endswith("m") else old_key
+                new_root = new_key[:-1] if new_key.endswith("m") else new_key
+                semi = (scoremill._KEY_PC[new_root]
+                        - scoremill._KEY_PC[old_root]) % 12
+                if semi > 6:
+                    semi -= 12
+                if semi:
+                    mag = abs(semi)
+                    steps = (scoremill._SEMI_STEPS[mag % 12]
+                             + 7 * (mag // 12)) * (1 if semi >= 0 else -1)
+                    for v in sec.voices:
+                        if v.drums:
+                            continue
+                        for n in v.notes:
+                            for p in n.pitches:
+                                if not s.pitch_lo <= p + semi <= s.pitch_hi:
+                                    raise CompositionError(
+                                        f"spec: variant '{sec_name}' in key "
+                                        f"'{new_key}' moves MIDI {p} outside "
+                                        f"{s.pitch_lo}-{s.pitch_hi}")
+                    for v in sec.voices:
+                        if v.drums:
+                            continue
+                        for n in v.notes:
+                            n.pitches = [p + semi for p in n.pitches]
+                            if n.spell:
+                                sp_new = []
+                                for (lt, _al, oc), p in zip(n.spell,
+                                                            n.pitches):
+                                    idx = (oc * 7
+                                           + scoremill.LETTERS.index(lt)
+                                           + steps)
+                                    nl = scoremill.LETTERS[idx % 7]
+                                    no = idx // 7
+                                    al = p - (12 * (no + 1)
+                                              + scoremill.STEP[nl])
+                                    sp_new.append((nl, al, no)
+                                                  if -2 <= al <= 2 else None)
+                                n.spell = sp_new if all(sp_new) else None
+                sec.key = new_key
+                if sec.keys:
+                    sec.keys = {b: scoremill._transpose_key(k, semi)
+                                for b, k in sec.keys.items()}
+                for v in sec.voices:
+                    if not v.drums:
+                        v.key = scoremill._resolve_key(new_key)
             if sd.get("time"):
                 sec.bpb = scoremill._meter_beats(sd["time"])
                 sec.time_sig = sd["time"]
@@ -255,13 +304,13 @@ def find_motif(spec: dict, fragment: str, key: str = "",
 
 
 @mcp.tool()
-def analyze_midi(path: str, per: str = "bar", grid: int = 12,
+def analyze_midi(path: str, per: str = "bar", grid: int = 48,
                  motif: str = "", key: str = "") -> dict:
     """Read the Standard MIDI File at `path` and return its report (with
     lint findings and rubs) and the chords that sound per beat, half
-    bar, or bar (`per`). Onsets snap to 1/`grid` of a beat, 0 keeping
-    every tick. With `motif`, a notation fragment read in `key`, also
-    list where it sounds."""
+    bar, or bar (`per`). Onsets snap to 1/`grid` of a beat (48 keeps
+    sixty-fourths and triplets; 0 keeps every tick). With `motif`, a
+    notation fragment read in `key`, also list where it sounds."""
     def go():
         try:
             s = Song.from_midi(path, grid=grid or None)
@@ -294,11 +343,20 @@ def save_midi(spec: dict, path: str) -> dict:
 
 
 @mcp.tool()
-def lilypond(spec: dict, path: str = "") -> dict:
+def lilypond(spec: dict, path: str = "", piano: str = "") -> dict:
     """Build the song and return engraved LilyPond source; also write it
-    to `path` when given. Run the result through `lilypond` for a PDF."""
-    return _guard(lambda: {"lilypond":
-                           build_song(spec).to_lilypond(path or None)})
+    to `path` when given. `piano` is "" (automatic grand-staff folding
+    for solo piano scores), "true" (force two-staff PianoStaff), or
+    "false" (one staff per voice role). Run the result through `lilypond`
+    for a PDF."""
+    def go():
+        if piano not in ("", "auto", "true", "false"):
+            raise CompositionError(
+                'lilypond: piano is "", "auto", "true", or "false"')
+        p_opt = None if piano in ("", "auto") else (piano == "true")
+        return {"lilypond": build_song(spec).to_lilypond(path or None,
+                                                         piano=p_opt)}
+    return _guard(go)
 
 
 @mcp.tool()
@@ -322,7 +380,7 @@ def harmony_analysis(spec: dict, per: str = "beat") -> dict:
 def transform(kind: str, fragment: str, degrees: int = 0,
               axis: str = "g4", factor: float = 2.0,
               beats_per_bar: float = 4.0, semitones: int = 0,
-              key: str = "C") -> dict:
+              key: str = "C", octave: int = 4) -> dict:
     """Apply a motif transform to a notation fragment, string to string.
     kind: "shift" (uses degrees), "invert" (uses axis), "retro",
     "stretch" (uses factor), "rebar" (uses beats_per_bar), "transpose"
@@ -330,19 +388,21 @@ def transform(kind: str, fragment: str, degrees: int = 0,
     "double" (adds each note a diatonic interval away: degrees 7 or -7
     for octaves, -2 for thirds), or "transpose_chords" (the fragment is
     chord symbols, moved by semitones and spelled for key, or for the
-    new key when key is left at "C")."""
+    new key when key is left at "C"). `octave` sets the opening sticky
+    octave for shift, invert, transpose, and double."""
     def go():
         if kind == "transpose":
-            return {"result": transpose(fragment, semitones, key)}
+            return {"result": transpose(fragment, semitones, key,
+                                        octave=octave)}
         if kind == "double":
-            return {"result": double(fragment, degrees)}
+            return {"result": double(fragment, degrees, octave=octave)}
         if kind == "transpose_chords":
             return {"result": transpose_chords(fragment, semitones,
                                                None if key == "C" else key)}
         if kind == "shift":
-            return {"result": shift(fragment, degrees)}
+            return {"result": shift(fragment, degrees, octave=octave)}
         if kind == "invert":
-            return {"result": invert(fragment, axis)}
+            return {"result": invert(fragment, axis, octave=octave)}
         if kind == "retro":
             return {"result": retro(fragment)}
         if kind == "stretch":
@@ -357,16 +417,17 @@ def transform(kind: str, fragment: str, degrees: int = 0,
 def harmonize_melody(fragment: str, symbols: str, key: str = "C",
                      voices: int = 3, bass: str = "",
                      slots: str = "bar",
-                     min_beats: float = 0.0) -> dict:
+                     min_beats: float = 0.0,
+                     span: int = 0) -> dict:
     """Voice a melody fragment as chords under chord symbols (one per
     bar, half bar, or `slots` beats given as a number), string to string,
-    voicing notes of at least `min_beats` beats with the added notes
-    chosen so that, wherever the chords leave a choice, no voices, and
-    none against the optional `bass` fragment, move in consecutive fifths
-    or octaves."""
+    voicing notes of at least `min_beats` beats within `span` semitones
+    below (0 chooses automatically by voice count) so that, wherever the
+    chords leave a choice, no voices, and none against the optional
+    `bass` fragment, move in consecutive fifths or octaves."""
     return _guard(lambda: {"result": harmonize(
-        fragment, symbols, key, voices, bass=bass or None, slots=slots,
-        min_beats=min_beats)})
+        fragment, symbols, key, voices, span=span or None,
+        bass=bass or None, slots=slots, min_beats=min_beats)})
 
 
 @mcp.tool()
@@ -405,11 +466,78 @@ def scale(key: str, octave: int = 4) -> dict:
     return _guard(lambda: {"pitches": scale_pitches(key, octave)})
 
 
+_PLAYER = None
+_PLAY_TMP = None
+
+
+def _close_player():
+    global _PLAYER, _PLAY_TMP
+    if _PLAYER is not None:
+        try:
+            _PLAYER.close()
+        except Exception:
+            pass
+        _PLAYER = None
+    if _PLAY_TMP and os.path.exists(_PLAY_TMP):
+        try:
+            os.remove(_PLAY_TMP)
+        except OSError:
+            pass
+        _PLAY_TMP = None
+
+
+@mcp.tool()
+def play_song(spec: dict, port: str = "", remote: str = "",
+              only: str = "") -> dict:
+    """Build the song from `spec` and start real-time background MIDI
+    playback on a local hardware output (`port` substring, or the first
+    available instrument) or over TCP to a `jukebox.py --forward` host
+    (`remote`, e.g. '192.0.2.10' or '192.0.2.10:13949'). `only` auditions
+    one section. Use `stop_playback` to stop."""
+    def go():
+        global _PLAYER, _PLAY_TMP
+        import jukebox
+        s = build_song(spec)
+        _close_player()
+        fd, tmp = tempfile.mkstemp(prefix="scoremill_mcp_", suffix=".mid")
+        os.close(fd)
+        try:
+            s.save(tmp, only=only or None)
+            rem = (jukebox._parse_hostport(remote,
+                                           jukebox.DEFAULT_FORWARD_PORT)
+                   if remote else None)
+            player = jukebox.Player(port=port or None, remote=rem)
+            player.play(tmp, title=s.title or "MCP Audition")
+        except (OSError, RuntimeError, ValueError) as e:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            return {"error": str(e)}
+        _PLAYER = player
+        _PLAY_TMP = tmp
+        return {"playing": True, "port": player.port_name,
+                "duration_s": s.report()["duration_s"]}
+    return _guard(go)
+
+
+@mcp.tool()
+def stop_playback() -> dict:
+    """Stop any active MCP MIDI playback and release all notes and pedals."""
+    _close_player()
+    return {"stopped": True}
+
+
 @mcp.tool()
 def cheatsheet() -> str:
     """The scoremill notation cheat sheet."""
     return scoremill.CHEATSHEET
 
 
-if __name__ == "__main__":
+def main() -> None:
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()

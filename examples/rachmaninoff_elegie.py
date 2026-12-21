@@ -169,7 +169,7 @@ BASS = {"Bbm": "bb1", "Bbm/A": "an1", "Bbm7/Ab": "ab1", "Eb7/G": "gn1",
         "Gbmaj7": "gb1", "Cb/Eb": "eb2", "F7": "f1", "F7b9": "f1",
         "Ebm/Gb": "gb1", "Co7/Gb": "gb1", "F": "f1"}
 R1.voice("bass").bars("!mp " + bars(A_HARM[:16], lambda h: BASS[h] + "h"))
-R1.pedal("half")
+R1.pedal(1)
 R1.rubato(0.04, phrase=2, shape="cradle")
 
 # ── RETURN 2: full chords over sixteenths ──

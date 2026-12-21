@@ -188,7 +188,6 @@ T.voice("lh").bars("!p " + join([oompah(*TRIO_OOM[h]) for h in HARM]))
 picc = T.voice("piccolo", vel=34)
 picc.bars("(rh |)*16")
 picc.harmony(H2, octave=5, pattern=PICCOLO, unit=0.25)
-T.pedal("bar")
 s.tempo_change("TRIO", 1, 104)
 
 # ── BREAK: the dogfight ──

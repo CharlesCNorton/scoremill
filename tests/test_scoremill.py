@@ -2633,6 +2633,154 @@ def test_mcp_variants_key_changes_transpose_and_note_helpers():
     assert "error" not in hm and "[" in hm["result"]
 
 
+def test_seven_sharp_and_seven_flat_keys():
+    import shutil
+    import tempfile
+    assert scale_pitches("C#") == [61, 63, 65, 66, 68, 70, 72]
+    assert scale_pitches("Cb") == [59, 61, 63, 64, 66, 68, 70]
+    assert note_pitch("b4", key="Cb") == 70
+    assert note_pitch("e4", key="C#") == 65
+    assert note_pitch("b4", key="Abm") == 70
+    assert note_pitch("e4", key="A#m") == 65
+    assert note_pitch("c5", key="D#m") == 73
+    d = tempfile.mkdtemp()
+    try:
+        for k, ly_k in (("C#", "\\key cs \\major"),
+                        ("Cb", "\\key cf \\major"),
+                        ("A#m", "\\key as \\minor"),
+                        ("Abm", "\\key af \\minor"),
+                        ("D#m", "\\key ds \\minor")):
+            s = Song(key=k)
+            s.section("A").voice("rh").bars("c5w |")
+            s.arrange("A")
+            assert ly_k in s.to_lilypond()
+            mid = s.save(os.path.join(d, "k.mid"))
+            assert Song.from_midi(mid).key == k
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_chromatic_trill_neighbors():
+    s = Song(key="C", humanize=0, expressive=False)
+    v = s.section("A").voice("rh")
+    v.bars("c5h%b f#4h%# | K:F a4h%n c5h |")
+    s.arrange("A")
+    # c5h%b alternates 72 and 73 (Db5); f#4h%# alternates 66 and 68 (G#4);
+    # a4h%n in F major alternates 69 and 71 (Bn4 instead of Bb4).
+    pitches = [n.pitches[0] for n in v.notes]
+    assert 72 in pitches and 73 in pitches
+    assert 66 in pitches and 68 in pitches
+    assert 69 in pitches and 71 in pitches
+    ly = s.to_lilypond()
+    assert "\\pitchedTrill" in ly and "\\startTrillSpan df''" in ly
+    assert "\\stopTrillSpan" in ly
+    assert transpose("c5h%b", 2, key="C") == "dn5h%b"
+    for bad, word in (("f#4h%bb c5h |", "above principal"),
+                      ("c5h%% c5h |", "duplicate trill")):
+        try:
+            Song().section("B").voice("m").bars(bad)
+            raise AssertionError("trill validation did not fire: " + bad)
+        except CompositionError as e:
+            assert word in str(e), e
+
+
+def test_harmonize_four_voice_triads_and_transform_octave():
+    out = harmonize("c5h d5h | e5h c5h |", "C G | Am F |",
+                    voices=4, slots="half")
+    v = Song().section("H").voice("rh").bars(out)
+    chords = [sorted(n.pitches) for n in v.notes]
+    assert all(len(c) == 4 and c[-1] - c[0] <= 16 for c in chords)
+    for a, b in zip(chords, chords[1:]):
+        for i in range(4):
+            for j in range(i + 1, 4):
+                if a[i] != b[i] and a[j] != b[j]:
+                    iv0, iv1 = (a[j] - a[i]) % 12, (b[j] - b[i]) % 12
+                    assert not (iv0 == iv1 and iv0 in (0, 7)), (a, b)
+    assert shift("c d e f |", 2, octave=6) == "e6 f6 g6 a6 |"
+    assert double("c d |", 7, octave=5) == "[c5 c6] [d5 d6] |"
+    assert transpose("c d |", 2, octave=6) == "dn6 en6 |"
+    assert invert("c d |", axis="c6", octave=6) == "c6 b5 |"
+
+
+def test_from_midi_sixty_fourths_quintuplets_and_gate_recovery():
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp()
+    try:
+        s = Song(key="C", tempo=120, humanize=0, expressive=False)
+        s.section("A").voice("rh").bars(
+            "c4x d4x e4x f4x g4x a4x b4x c5x d5x e5x f5x g5x a5x b5x c6x d6x"
+            " c5t*8 {c5 d5 e5 f5 g5}q c5q |")
+        s.arrange("A")
+        p = s.save(os.path.join(d, "fine.mid"))
+        rt48 = Song.from_midi(p)                  # default grid=48
+        notes48 = [n for n in rt48.sections["MIDI"].voices[0].notes
+                   if n.pitches]
+        assert [round(n.beats, 6) for n in notes48[:16]] == [0.0625] * 16
+        assert [round(n.beats, 6) for n in notes48[16:24]] == [0.125] * 8
+        assert all(len(n.pitches) == 1 for n in notes48[:24])
+        assert "64" in rt48.to_lilypond() and "32" in rt48.to_lilypond()
+        rt_exact = Song.from_midi(p, grid=None)   # exact tick resolution
+        ly_exact = rt_exact.to_lilypond()
+        assert "\\tuplet 5/4" in ly_exact and "64" in ly_exact
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_lilypond_multivoice_pianostaff_folding():
+    s = Song(tempo=84, key="Cm")
+    a = s.section("A")
+    a.voice("rh").bars("g5h c6h |")
+    a.voice("alto").bars("eb5q d5q eb5h |")
+    a.voice("lh").bars("c2h ab1h |")
+    b = s.section("B")
+    b.voice("soprano").bars("g5w |")
+    b.voice("tenor").bars("g3h f3h |")
+    b.voice("bass").bars("c2w |")
+    s.arrange("A B")
+    ly = s.to_lilypond()
+    assert "\\new PianoStaff" in ly
+    assert "\\voiceOne" in ly and "\\voiceTwo" in ly
+    assert ly.count("\\tempo") == 1
+    open_ly = s.to_lilypond(piano=False)
+    assert "\\new PianoStaff" not in open_ly
+    assert open_ly.count("\\new Staff") == 6
+
+
+def test_mcp_variant_key_transposition_and_playback_tools():
+    import mcp_server
+
+    def call(tool, *args, **kwargs):
+        return getattr(tool, "fn", tool)(*args, **kwargs)
+
+    spec = {
+        "tempo": 240, "key": "Am",
+        "sections": [
+            {"name": "A", "voices": [{"name": "rh", "bars": "a4h c5h |"},
+                                     {"name": "lh", "bars": "a2w |"}]},
+            {"name": "A_C", "variant_of": "A", "key": "C"},
+        ],
+        "arrange": "A A_C",
+    }
+    song = mcp_server.build_song(spec)
+    assert song.sections["A"].voices[0].notes[0].pitches == [69]
+    assert song.sections["A_C"].voices[0].notes[0].pitches == [72]
+    ly = call(mcp_server.lilypond, spec, piano="false")
+    assert "error" not in ly and "\\new PianoStaff" not in ly["lilypond"]
+    assert call(mcp_server.transform, "shift", "c d |", degrees=1,
+                octave=6) == {"result": "d6 e6 |"}
+    outs = []
+    port, restore = _start_forwarder(outs)
+    try:
+        res = call(mcp_server.play_song, spec, remote=f"127.0.0.1:{port}")
+        assert res.get("playing") is True
+        stop_res = call(mcp_server.stop_playback)
+        assert stop_res == {"stopped": True}
+    finally:
+        call(mcp_server.stop_playback)
+        restore()
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
