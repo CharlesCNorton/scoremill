@@ -3056,32 +3056,40 @@ def test_mcp_musicxml_functional_harmony_and_package_cleanliness():
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
-    # Verify built wheel installs ONLY the `scoremill/` package (no top-level
-    # `jukebox.py` or `mcp_server.py` pollution) and includes `py.typed`.
-    import setuptools.build_meta as bm
+    # Verify package cleanliness (`py.typed` and single `scoremill` package;
+    # also build a wheel when setuptools>=77 is installed in the active env).
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    wd = tempfile.mkdtemp()
-    old_cwd = os.getcwd()
+    assert os.path.exists(os.path.join(repo_root, "scoremill", "py.typed"))
+    with open(os.path.join(repo_root, "pyproject.toml"), encoding="utf-8") as fh:
+        pt_txt = fh.read()
+    assert 'packages = ["scoremill"]' in pt_txt and "py-modules" not in pt_txt
     try:
-        src_cp = os.path.join(wd, "src")
-        out_cp = os.path.join(wd, "dist")
-        os.makedirs(out_cp)
-        shutil.copytree(
-            repo_root, src_cp,
-            ignore=shutil.ignore_patterns(".git", "__pycache__", "sketches",
-                                          "dist", "build", "*.egg-info"),
-        )
-        os.chdir(src_cp)
-        whl_name = bm.build_wheel(out_cp)
-        with zipfile.ZipFile(os.path.join(out_cp, whl_name)) as zf:
-            names = set(zf.namelist())
-        assert "jukebox.py" not in names and "mcp_server.py" not in names
-        assert "scoremill.py" not in names
-        assert {"scoremill/__init__.py", "scoremill/jukebox.py",
-                "scoremill/mcp_server.py", "scoremill/py.typed"} <= names
-    finally:
-        os.chdir(old_cwd)
-        shutil.rmtree(wd, ignore_errors=True)
+        import setuptools.build_meta as bm
+    except ImportError:
+        bm = None
+    if bm is not None:
+        wd = tempfile.mkdtemp()
+        old_cwd = os.getcwd()
+        try:
+            src_cp = os.path.join(wd, "src")
+            out_cp = os.path.join(wd, "dist")
+            os.makedirs(out_cp)
+            shutil.copytree(
+                repo_root, src_cp,
+                ignore=shutil.ignore_patterns(".git", "__pycache__", "sketches",
+                                              "dist", "build", "*.egg-info"),
+            )
+            os.chdir(src_cp)
+            whl_name = bm.build_wheel(out_cp)
+            with zipfile.ZipFile(os.path.join(out_cp, whl_name)) as zf:
+                names = set(zf.namelist())
+            assert "jukebox.py" not in names and "mcp_server.py" not in names
+            assert "scoremill.py" not in names
+            assert {"scoremill/__init__.py", "scoremill/jukebox.py",
+                    "scoremill/mcp_server.py", "scoremill/py.typed"} <= names
+        finally:
+            os.chdir(old_cwd)
+            shutil.rmtree(wd, ignore_errors=True)
 
 
 if __name__ == "__main__":
