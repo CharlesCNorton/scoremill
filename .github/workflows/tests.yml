@@ -12,8 +12,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install mido
-      - run: pip install --no-build-isolation --no-deps -e .
+      - run: pip install -e .
       - run: scoremill --test
       - run: python scoremill.py --test
       - run: python tests/test_scoremill.py
