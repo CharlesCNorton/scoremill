@@ -21,6 +21,12 @@ def wave(p):
             f"{{{p[4]} {p[3]} {p[2]}}}q {{{p[3]} {p[2]} {p[1]}}}q")
 
 
+def crest_wave(p):
+    """Broader cresting triplet wave for dramatic climbs."""
+    return (f"{{{p[0]} {p[2]} {p[3]}}}q {{{p[2]} {p[4]} {p[5]}}}q "
+            f"{{{p[5]} {p[4]} {p[2]}}}q {{{p[3]} {p[2]} {p[1]}}}q")
+
+
 # ── INTRO: the bells ──
 intro = s.section("INTRO")
 intro.voice("rh").bars("!ff [a4 a5]h> [g4 g5]h> | [d4 f4 a4 d5]w& |")
@@ -28,17 +34,18 @@ intro.voice("lh").bars("!ff [a1 a2]h> [g1 g2]h> | [d1 a1 d2]w |")
 intro.pedal("half")
 s.tempo_change("INTRO", 2, 44)
 
-# ── A: chorale over a lament bass ──
+# ── A: chorale over a lament bass (9-bar asymmetrical phrase) ──
 A = s.section("A")
 A.voice("rh").bars(
-    "!p [d4 f4 a4]q [bb3 d4 g4]q [f3 a3 d4]h |"
+    "!p slur [d4 f4 a4]q [bb3 d4 g4]q [f3 a3 d4]h |"
     " [bb3 c4 e4]q [a3 c4 f4]q [bb3 d4 g4]q [c#4 e4 a4]q |"
     " [d4 g4 bb4]q [d4 f4 a4]q [bb3 e4 g4]q [a3 d4 f4]q |"
-    " [a3 c#4 e4]h [c#4 e4 g4 a4]h |"
-    " cresc [d4 f4 a4]q [bb3 d4 g4]q [f4 a4 d5]h |"
+    " e4h g4q%m f4e e4e // [a3 c#4]w endslur |"
+    " cresc slur [d4 f4 a4]q [bb3 d4 g4]q [f4 a4 d5]h |"
     " !mf [e4 g4 c5]q [d4 g4 bb4]q dim [d4 f4 a4]q [c#4 e4 g4]q |"
     " [a3 d4 f4]q [a3 c#4 e4]q [f3 a3 d4]q [e3 g3 a3 c#4]q |"
-    " !pp [f3 a3 d4]w |")
+    " !pp [f3 a3 d4]w endslur |"
+    " !ppp [a4 d5]h^ [g4 c#5]h^ |")
 A.voice("lh").bars(
     "!p [d2 d3]w |"
     " [c2 c3]h [bb1 bb2]q [a1 a2]q |"
@@ -47,9 +54,10 @@ A.voice("lh").bars(
     " cresc [d2 d3]h [bb1 bb2]h |"
     " !mf [bb1 bb2]q [g1 g2]q dim [f1 f2]q [e1 e2]q |"
     " [a1 a2]w |"
-    " !pp [d1 d2]w |")
+    " !pp [d1 d2]w |"
+    " !ppp [d1 a1]w^ |")
 A.pedal(1)
-A.rubato(0.04, phrase=2, shape="arch")
+A.rubato(0.04, phrase=3, shape="arch")
 
 # ── B: agitato ──
 B = s.section("B")
@@ -72,14 +80,15 @@ chords = [
     ["a1", "e2", "a2", "c#3", "e3", "a3"],       # A
     ["a1", "e2", "g2", "c#3", "e3", "g3"],       # A7
 ]
-lh = [wave(c) for c in chords]
+lh = [crest_wave(c) if idx in (2, 4, 5, 6) else wave(c)
+      for idx, c in enumerate(chords)]
 lh[0] = "!mp " + lh[0]
 lh[2] = "cresc " + lh[2]
 lh[4] = "!f " + lh[4]
 lh[5] = "cresc " + lh[5]
 lh[7] = "!ff " + lh[7]
 B.voice("lh").bars(" | ".join(lh) + " |")
-B.pedal("half")
+B.pedal(1)
 B.rubato(0.05, phrase=2, shape="arch")
 s.tempo_change("B", 1, 96)
 

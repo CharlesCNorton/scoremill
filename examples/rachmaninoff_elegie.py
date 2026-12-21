@@ -10,6 +10,7 @@ return with the melody in the cello register under syncopated chords,
 then in full chords over sixteenths; a coda of echoes over a B-flat
 pedal under the soft pedal."""
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,7 +19,14 @@ from scoremill import Song, double, transpose
 
 def shifted(frag, octaves_down=0, add=None):
     """Move a line down whole octaves with transpose(); with `add` given
-    as +1 or -1, double() it at the octave above or below."""
+    as +1 or -1, double() it at the octave above or below (stripping
+    solo slurs and single-note ornaments first)."""
+    if add is not None:
+        frag = " ".join(
+            re.sub(r"%[mwt]?(?:##|bb|#|b|n)?", "", t)
+            for t in frag.split()
+            if t not in ("slur", "endslur")
+        )
     if octaves_down:
         frag = transpose(frag, -12 * octaves_down, key="Bbm")
     return frag if add is None else double(frag, 7 * add)
@@ -29,10 +37,21 @@ def flow(t):
     return f"{{{t[0]} {t[1]} {t[2]}}}q {{{t[3]} {t[2]} {t[1]}}}q"
 
 
+def crest(t):
+    """Wider cross-register triplet wave for climbing phrases."""
+    return f"{{{t[0]} {t[2]} {t[3]}}}q {{{t[1]} {t[3]} {t[2]}}}q"
+
+
 def sweep(t):
     """Two beats of sixteenths over five tones: up and back."""
     return " ".join(p + "s" for p in (t[0], t[1], t[2], t[3], t[4],
                                       t[3], t[2], t[1]))
+
+
+def surge_sweep(t):
+    """Arching sixteenth figure emphasizing the upper chord tenth."""
+    return " ".join(p + "s" for p in (t[0], t[2], t[1], t[3], t[4],
+                                      t[2], t[4], t[3]))
 
 
 def bars(halves, fn):
@@ -74,13 +93,16 @@ S = {  # five-tone sixteenth shapes
 A_HARM = ["Bbm", "Bbm/A", "Bbm7/Ab", "Eb7/G", "Gbmaj7", "Cb/Eb", "F7", "F7b9",
           "Bbm", "Bbm/A", "Bbm7/Ab", "Eb7/G", "Ebm/Gb", "Co7/Gb", "F", "F7",
           "Db", "Db/C", "Bbm7", "Eb9", "Gb", "Gb/F", "Ebm7", "Ab7",
-          "Db", "Db/F", "Gb", "Cb", "Bbm/F", "F7", "Bbm", "Bbm"]
-A_MEL = ["f4q db5h c5e bb4e", "ab4q. bb4e c5q db5q", "f5h eb5h",
-         "db5q c5q an4h", "f4q db5h c5e bb4e", "ab4q. bb4e c5q eb5q",
-         "gb5h f5q eb5q", "db5q c5q c5h",
-         "f5q ab5h gb5e f5e", "f5q. db5e eb5q f5q", "gb5q bb5h ab5e gb5e",
-         "gb5q. eb5e f5q gb5q", "db6h. c6q", "bb5h. ab5q",
-         "gb5q f5q eb5q c5q", "db5w"]
+          "Db", "Db/F", "Gb", "Cb", "Bbm/F", "F7", "Bbm", "Gbmaj7",
+          "Cb/Eb", "F7b9", "Bbm", "Bbm"]
+A_MEL = ["slur f4q db5h c5e bb4e", "ab4q.%t bb4e c5q db5q", "f5h eb5h",
+         "db5q c5q an4h endslur", "slur f4q db5h c5e bb4e",
+         "ab4q. bb4e c5q eb5q", "gb5h f5q eb5q", "db5q c5q c5h endslur",
+         "slur f5q ab5h gb5e f5e", "f5q. db5e eb5q f5q",
+         "gb5q bb5h ab5e gb5e", "gb5q. eb5e f5q gb5q endslur",
+         "slur db6h. c6q", "bb5h. ab5q", "gb5q f5q eb5q c5q",
+         "db5h. bb4q endslur", "slur cb5h. an4q",
+         "bb4w // rq f4q db4h endslur"]
 
 s = Song(tempo=60, time="4/4", key="Bbm", humanize=1, expressive=True)
 
@@ -98,18 +120,30 @@ mel[8] = "cresc " + mel[8]
 mel[10] = "!mf " + mel[10]
 mel[11] = "cresc " + mel[11]
 mel[12] = "!f " + mel[12]
-mel[13] = "dim " + mel[13]
-mel[15] = "!p " + mel[15]
+mel[14] = "dim " + mel[14]
+mel[16] = "!pp " + mel[16]
 A.voice("rh").bars(" | ".join(mel) + " |")
-lh = bars(A_HARM, lambda h: flow(T[h])).split(" | ")
-lh[0] = "!pp " + lh[0]
-lh[8] = "cresc " + lh[8]
-lh[12] = "!mp " + lh[12]
-lh[13] = "dim " + lh[13]
-lh[15] = "!pp " + lh[15]
-A.voice("lh").bars(" | ".join(lh))
-A.pedal("half")
-A.rubato(0.05, phrase=2, shape="arch")
+a_lh_bars = []
+for bi in range(0, len(A_HARM), 2):
+    t1, t2 = T[A_HARM[bi]], T[A_HARM[bi + 1]]
+    b_idx = bi // 2
+    if b_idx in (3, 7, 17):
+        # Cadential breath: sustained bass under an inline thumb sigh
+        a_lh_bars.append(
+            f"{t1[0]}h {t2[0]}h // rq {t1[2]}q {t1[3]}q {t2[2]}q"
+        )
+    elif 8 <= b_idx <= 14:
+        a_lh_bars.append(crest(t1) + " " + flow(t2))
+    else:
+        a_lh_bars.append(flow(t1) + " " + flow(t2))
+a_lh_bars[0] = "!pp " + a_lh_bars[0]
+a_lh_bars[8] = "cresc " + a_lh_bars[8]
+a_lh_bars[12] = "!mp " + a_lh_bars[12]
+a_lh_bars[14] = "dim " + a_lh_bars[14]
+a_lh_bars[16] = "!pp " + a_lh_bars[16]
+A.voice("lh").bars(" | ".join(a_lh_bars) + " |")
+A.pedal("half", depth=90)
+A.rubato(0.05, phrase=3, shape="arch")
 
 # ── B: D-flat, piu mosso ──
 B = s.section("B", key="Db")
@@ -135,7 +169,12 @@ B_HARM = ["Db", "Db", "Bbm", "Bbm", "Gb", "Ab7", "Db", "Db",
           "Db/F", "Gb", "Ebm7", "Ab7", "Fm", "Bbm", "Eb7", "Ab7",
           "Db", "Db7", "Gb", "Gbm", "Db/Ab", "Ab7", "Gb", "Gb/Bb",
           "Cb", "F7", "Bbm", "Gb", "Ebm", "F7", "F7", "F7b9"]
-lh = bars(B_HARM, lambda h: sweep(S[h])).split(" | ")
+lh = [
+    (surge_sweep(S[B_HARM[i]]) + " " + sweep(S[B_HARM[i + 1]])
+     if 16 <= i <= 24
+     else sweep(S[B_HARM[i]]) + " " + sweep(S[B_HARM[i + 1]]))
+    for i in range(0, len(B_HARM), 2)
+]
 lh[0] = "!mp " + lh[0]
 lh[4] = "cresc " + lh[4]
 lh[6] = "!f " + lh[6]
@@ -143,7 +182,7 @@ lh[8] = "!ff " + lh[8]
 lh[11] = "!fff " + lh[11]
 lh[13] = "dim " + lh[13]
 lh[15] = "!p " + lh[15]
-B.voice("lh").bars(" | ".join(lh))
+B.voice("lh").bars(" | ".join(lh) + " |")
 B.pedal("half")
 B.rubato(0.05, phrase=2, shape="arch")
 s.tempo_change("B", 1, 72)
@@ -184,7 +223,7 @@ R2.voice("rh").bars(" | ".join([
     "dim [gb5 bb5 db6 gb6]q [f5 bb5 db6 f6]q [eb5 an5 c6 eb6]q [c5 f5 an5 c6]q",
     "!p [db5 f5 bb5 db6]w",
 ]) + " |")
-lh = bars(A_HARM[16:], lambda h: sweep(S[h])).split(" | ")
+lh = bars(A_HARM[16:30] + ["Bbm", "Bbm"], lambda h: sweep(S[h])).split(" | ")
 lh[0] = "!mp " + lh[0]
 lh[2] = "cresc " + lh[2]
 lh[4] = "!f " + lh[4]

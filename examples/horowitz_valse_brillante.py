@@ -14,9 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scoremill import Song, double
 
 
-def waltz(bass, chord, stacc=True, bass_stacc=False):
+def waltz(bass, chord, stacc=True, bass_stacc=False, sustain_bass=False):
     mark = "'" if stacc else ""
     bmark = "'" if bass_stacc else ""
+    if sustain_bass:
+        return f"{bass}h. // rq [{chord}]q{mark} [{chord}]q{mark}"
     return f"{bass}q{bmark} [{chord}]q{mark} [{chord}]q{mark}"
 
 
@@ -45,13 +47,23 @@ s.tempo_change("INTRO", 1, 120)
 s.tempo_change("INTRO", 4, 58)
 s.tempo_change("INTRO", 5, 132)
 
-# ── THEME ──
+# ── THEME (18-bar asymmetrical waltz with rubato cadential echo) ──
 MELODY = [
     "c5q. db5e c5q", "g5h f5q", "en5q f5q g5q", "ab5h g5q",
     "bb5q. ab5e g5q", "f5h en5q", "f5q ab5q c6q", "f5h.",
     "eb5q. f5e eb5q", "bb5h ab5q", "g5q ab5q bb5q", "c6h bb5q",
     "db6q. c6e bb5q", "ab5q g5q f5q", "en5q f5q g5q", "f5h.",
 ]
+THEME_MEL = list(MELODY)
+THEME_MEL[0] = "slur c5q.%m db5e c5q"
+THEME_MEL[3] = "ab5h g5q endslur"
+THEME_MEL[4] = "slur bb5q.%t ab5e g5q"
+THEME_MEL[7] = "f5h. endslur"
+THEME_MEL[8] = "slur eb5q.%m f5e eb5q"
+THEME_MEL[11] = "c6h bb5q endslur"
+THEME_MEL[12] = "slur db6q. c6e bb5q"
+THEME_MEL[15] = "f5h. endslur"
+THEME_MEL += ["slur db6h c6q", "f5h.^ endslur"]
 HARM = [  # (bass, variation bass octave, chord)
     ("f2", "[f1 f2]", "f3 ab3 c4"), ("c2", "[c2 c3]", "f3 ab3 c4"),
     ("c2", "[c2 c3]", "en3 g3 bb3"), ("en2", "[en1 en2]", "g3 bb3 c4"),
@@ -62,14 +74,19 @@ HARM = [  # (bass, variation bass octave, chord)
     ("bb1", "[bb1 bb2]", "f3 bb3 db4"), ("c2", "[c2 c3]", "f3 ab3 c4"),
     ("c2", "[c2 c3]", "en3 g3 bb3"), ("f2", "[f1 f2]", "f3 ab3 c4"),
 ]
+THEME_HARM = HARM + [("db2", "[db1 db2]", "f3 ab3 db4"),
+                     ("f2", "[f1 f2]", "f3 ab3 c4")]
 theme = s.section("THEME")
-theme.voice("rh").bars(MELODY, dynamics={
-    1: "!mp", 9: "cresc", 12: "!mf", 13: "dim", 16: "!mp",
+theme.voice("rh").bars(THEME_MEL, dynamics={
+    1: "!mp", 9: "cresc", 12: "!mf", 13: "dim", 16: "!mp", 17: "!pp",
 })
-theme.voice("lh").bars([waltz(b, c) for b, _o, c in HARM],
-                       dynamics={1: "!p"})
-theme.pedal(2)
-theme.rubato(0.06, phrase=4, shape="arch")
+theme.voice("lh").bars(
+    [waltz(b, c, sustain_bass=True) for b, _o, c in THEME_HARM[:-1]]
+    + ["[f2 c3]h.^ // rq [ab3 c4]h^"],
+    dynamics={1: "!p", 17: "!pp"},
+)
+theme.pedal(1, depth=64)
+theme.rubato(0.06, phrase=3, shape="arch")
 
 # ── VARIATION: octaves and runs ──
 var = s.section("VARIATION")

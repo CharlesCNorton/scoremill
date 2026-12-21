@@ -1,7 +1,9 @@
 include LICENSE
 include README.md
 include pyproject.toml
+include scoremill.py
 include jukebox.py
 include mcp_server.py
+recursive-include scoremill *.py py.typed
 recursive-include examples *.py
 recursive-include tests *.py

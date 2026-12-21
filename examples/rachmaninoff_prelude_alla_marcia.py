@@ -151,7 +151,7 @@ D.voice("lh").bars(
     " [g1 g2]q' rq [g1 g2]q' rq | !pp [c2 g2]w | [ab1 f2]h [g1 f2]h |"
     " [c1 c2]w | !ppp [c1 g1 c2]w^ |")
 D.soft()
-D.pedal("half")
+D.pedal(1, depth=64)
 s.tempo_change("CODA", 1, 100)
 s.ritardando("CODA", 3, 9, 50)
 

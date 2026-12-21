@@ -57,11 +57,13 @@ pip install scoremill[play]     # + python-rtmidi for real-time ports
 pip install git+https://github.com/CharlesCNorton/scoremill   # current source
 ```
 
-Or copy `scoremill.py` into your project — it is a single file — or
-`pip install -e .` from a clone. The package installs three modules and
-their command-line entry points: `scoremill` (`scoremill`), `jukebox`
-(`scoremill-jukebox` or `python -m jukebox`), and `mcp_server`
-(`scoremill-mcp` or `python -m mcp_server`).
+Or `pip install -e .` from a clone (the core engine also stands alone in
+`scoremill/__init__.py`). The package installs cleanly under the single
+`scoremill` namespace (`scoremill`, `scoremill.jukebox`,
+`scoremill.mcp_server`, with `py.typed`) and exposes three command-line
+entry points: `scoremill`, `scoremill-jukebox` (`python -m
+scoremill.jukebox`), and `scoremill-mcp` (`python -m
+scoremill.mcp_server`).
 
 ## Sixty seconds
 
@@ -113,8 +115,11 @@ strains need no string-joining helpers.
 | Tuplet | `{c4 d4 e4}q`, `{[c4 e4] d4}q`, `{c4 {d4 e4 f4} g4}q` | members divide the span equally; a member may be a chord, or a tuplet of its own that divides the member's share |
 | Grace | `+d5` | sounds just before the next note; stackable |
 | Tie | `c5h~` | the next note must repeat the pitch (validated); a tie on a voice's last note is laissez vibrer |
-| Marks | `>` accent · `'` staccato · `_` legato · `^` fermata · `&` roll · `%` trill | after the duration; `%#`, `%b`, and `%n` alter the trill's upper neighbor; a fermata holds the moment, stretching time by `Song(fermata=)` (on a rest, `rh^`, it is a general pause); trill rate is configurable on `Song` |
-| Pedal | `ped`, `lift` | `ped` presses the sustain pedal at the next note, or changes it there; `lift` releases it; a section ends lifted |
+| Split voice | `g5h f5h // c5q b4q a4q g4q \|` | inline multi-voice polyphony within a bar; each branch is bar-checked, linted, merged onto one MIDI track, and engraved with `\voiceOne` / `\voiceTwo` |
+| Marks | `>` accent · `'` staccato · `_` legato · `^` fermata · `&` roll · `%` trill · `%m` upper mordent · `%w` lower mordent · `%t` turn | after the duration; `#`, `b`, and `n` after an ornament alter its neighbor (`%b`, `%m#`); a fermata stretches time by `Song(fermata=)` |
+| Slur | `slur ... endslur` | connects the enclosed phrase legato and engraves phrasing slurs in LilyPond and MusicXML |
+| Pedal | `ped`, `halfped`, `lift` | `ped` presses CC64=127, `halfped` sets half-damper CC64=64 (`section.pedal(..., depth=64)` per section), `lift` releases |
+| Controllers | `cc:11:96`, `mod:64`, `expr:100`, `bright:80`, `bend:+50`, `touch:70` | inline CCs, `+-200`-cent pitch bends, and aftertouch; smooth sweeps via `voice.cc_ramp()` and `voice.bend_ramp()` |
 | Dynamics | `!ppp !pp !p !mp !mf !f !ff !fff`, `cresc`, `dim` | sticky; cresc/dim interpolate to the next mark, which must exist (validated), and keep accents |
 | Barline | `\|` | asserts the bar is exactly full; `Song(pickup=N)` allows a short first bar, and bars then count from the first downbeat |
 | Meter | `M:3/4` | opens a bar and sets the meter from there on for every voice of the section; `section.time_change(9, "3/4")` declares the same change, and a section may take its own `time=`; bar checks, bar numbers, pedaling, `harmony(slots="bar")`, and the engraving follow the meters |
@@ -441,20 +446,24 @@ grid and its tempo map.
 ## Engraving
 
 ```python
-s.to_lilypond("piece.ly")   # then: lilypond piece.ly
+s.to_lilypond("piece.ly")       # then: lilypond piece.ly
+s.to_musicxml("piece.musicxml") # or compressed "piece.mxl" for Dorico/MuseScore
+back = Song.from_musicxml("piece.mxl")
+rn = s.roman_numerals(per="bar")
 ```
 
-`to_lilypond()` writes the song as LilyPond source, a text score that
-diffs as well as it typesets: one staff per voice role across the
-arrangement, with keys, meters and their changes, tempo marks, *rit.*
-and *accel.*, pickups, chords, ties, tuplets of any size and nesting,
-grace notes, dynamics and hairpins, accents, tenuto, staccato,
-fermatas, arpeggios, trills, and notated pedaling. A note that
-crosses a barline is split there and tied. Notes engrave as they
-were written, E-flat as E-flat and D-sharp as D-sharp, and
-`song.transpose()` respells them by the interval; notes from
-`harmony()` take the key's spelling. A drum voice engraves on a drum
-staff.
+`to_lilypond()` writes the song as LilyPond source, folding multi-voice
+solo-piano scores onto a two-staff `PianoStaff` (`piano=False` for one
+staff per voice role), while `to_musicxml()` and `Song.from_musicxml()`
+round-trip MusicXML 4.0 (`.musicxml`, `.xml`, and compressed `.mxl`).
+`s.roman_numerals()` (`s.chords(functional=True)`) adds Roman-numeral
+functional labels (`T`, `PD`, `D`, `sec-D`), secondary dominants,
+modal mixture, non-tertian `cluster`/`quartal` labels, and Viterbi
+key-center modulation tracking. `Song.from_midi(path,
+split_sections=True, split_bars=True)` reconstructs named multi-section
+scores from SMF markers, reassembles rolled chords (`&`), ties notes
+across barlines, and snaps 5-, 7-, and 9-tuplets automatically under the
+default `grid=48`.
 `Song(title=, composer=)` fills the header, and the MIDI file carries
 the title as its track name, which the jukebox shows.
 
@@ -599,10 +608,12 @@ next play. Every departure releases all notes and both pedals,
 including a client that vanishes without closing its connection,
 which keepalive probes detect within about 25 seconds.
 
-The forwarder takes no password. `--allow 192.0.2.0/24,127.0.0.1`
-names the addresses or networks that may connect, any other being
-turned away without disturbing the client that holds the instrument,
-and `--bind HOST[:PORT]` the address it listens on. It relays notes,
+The forwarder accepts `--allow 192.0.2.0/24,127.0.0.1` to restrict
+client networks and an optional `--token SECRET` (or `SCOREMILL_TOKEN`)
+for HMAC-SHA256 challenge-response authentication before a client can
+open or displace the instrument. `--start SECONDS` (and the GUI's scrub
+bar or `Player.seek()`) jumps mid-piece while replaying accumulated
+channel programs and controllers. It relays notes,
 pedals, and controllers, and holds back system-exclusive messages,
 which reconfigure an instrument, unless started with `--sysex`. The
 player keeps the score's own clock, so a slow sender or a coarse timer
@@ -618,11 +629,13 @@ is in the server's docstring (including section `variant_of`,
 `key_changes`, `time_changes`, bar `dynamics`, and whole-song
 `transpose`), and returns the report, the lint
 findings, the rubs, the statements of a motif (`find_motif`), a saved
-MIDI file, the LilyPond source, the raw event stream, or the chord
-analysis (`harmony_analysis`). `analyze_midi` reads an existing MIDI
-file and returns its report, its chords, and optionally where a motif
-sounds. `play_song` and `stop_playback` audition a spec on a local MIDI
-output or a remote forwarder. `transform`, `harmonize_melody`,
+MIDI file, the LilyPond source, the MusicXML 4.0 source (`musicxml`),
+the raw event stream, the chord analysis (`harmony_analysis`), or
+Roman-numeral functional analysis (`functional_harmony`). `analyze_midi`
+and `analyze_musicxml` read existing MIDI or MusicXML/MXL
+files and return their report, chords, Roman numerals, and optional motif
+matches. `play_song` and `stop_playback` audition a spec on a local MIDI
+output or an authenticated remote forwarder. `transform`, `harmonize_melody`,
 `same_shape`, `chords`, `scale`, `note_pitch`, `note_name`,
 `chord_tone_below`, and `cheatsheet` cover the motif transforms and
 query helpers. A `CompositionError` comes back as `{"error": ...}`, as

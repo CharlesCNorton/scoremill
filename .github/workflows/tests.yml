@@ -13,6 +13,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e .
+      - if: matrix.python == '3.13'
+        run: pip install mypy && mypy --config-file pyproject.toml scoremill
       - run: scoremill --test
       - run: python scoremill.py --test
       - run: python tests/test_scoremill.py

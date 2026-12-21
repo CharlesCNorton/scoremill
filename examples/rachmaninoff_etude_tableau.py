@@ -65,27 +65,40 @@ lh.harmony(" ".join(a + " " + b for a, b in A_HARM), slots="half", octave=2,
 A.pedal("half")
 A.rubato(0.04, phrase=2, shape="arch")
 
-# ── B: cantabile in F ──
-SONG = ["c5h. a4q", "a4q. bb4e c5q dn5q", "f5h. en5q", "dn5q. c5e bn4q c5q",
-        "f5h. en5q", "dn5q. en5e f5q a5q", "g5h. bb4q", "a4w",
-        "dn5h. c5q", "bb4q. c5e dn5q en5q", "en5h. f5q", "g5q. f5e en5q g5q",
-        "a5h. dn6q", "db6h. c6q", "bb5q. a5e g5q bb5q", "a5h c#5h"]
-B_HARM = ("F F/E F7/Eb Bb/D Bbm/Db F/C G7/B C7 F Am/E Dm Dm/C Gm7/Bb C7 F F"
-          " Bb Bbmaj7/A Gm C7 Am Dm Gm7 C7 F/A Bbmaj7 Bbm6 F/C Gm7 C7 F A7")
-ALTO = ["(rw |)*8", "f4h. f4q", "g4h g4h", "c5h a4h", "dn5h c5h",
-        "c5h f5h", "f5h. f5q", "dn5h en5h", "c5h a4h"]
+# ── B: cantabile in F (18-bar asymmetrical period) ──
+SONG = [
+    "slur c5h. a4q", "a4q.%t bb4e c5q dn5q", "f5h. en5q // a4h g4h",
+    "dn5q. c5e bn4q c5q endslur",
+    "slur f5h. en5q // a4h bb4h", "dn5q. en5e f5q a5q", "g5h. bb4q",
+    "a4w // rq f4q en4q eb4q endslur",
+    "slur dn5h. c5q", "bb4q. c5e dn5q en5q", "en5h. f5q",
+    "g5q. f5e en5q g5q endslur",
+    "slur a5h. dn6q", "db6h. c6q", "bb5q. a5e g5q bb5q",
+    "a5h. fn5q endslur",
+    "slur db5h. c5q", "a4h c#5h^ endslur",
+]
+B_HARM1 = "F F/E F7/Eb Bb/D Bbm/Db F/C G7/B C7 F Am/E Dm Dm/C Gm7/Bb C7 F F7"
+B_HARM2 = ("Bb Bbmaj7/A Gm C7 Am Dm Gm7 C7 F/A Bbmaj7 Bbm6 F/C Gm7 C7"
+           " Dm Dm/C Bbm6 Bbm6 F/A A7")
+ALTO = ["f4h. f4q", "g4h g4h", "c5h a4h", "dn5h c5h",
+        "c5h f5h", "f5h. f5q", "dn5h en5h", "fn5h dn5h",
+        "fb4h. eb4q", "dn4h en4h^"]
 B = s.section("B")
 B.voice("song").bars(SONG, dynamics={
-    1: "!p", 5: "cresc", 7: "!mp", 9: "cresc", 13: "!mf", 14: "dim",
-    16: "!p",
+    1: "!p", 5: "cresc", 7: "!mp", 9: "cresc", 13: "!mf", 15: "dim",
+    17: "!pp",
 })
-B.voice("alto").bars(["rw"] * 8 + ALTO[1:], dynamics={9: "!pp"})
+alto_v = B.voice("alto")
+alto_v.bars(["rw"] * 8 + ALTO, dynamics={9: "!pp"})
 arp_b = B.voice("lh", vel=34)
-arp_b.harmony(B_HARM, slots="half", octave=2, pattern=ARP, unit=1 / 3)
-B.pedal("half")
-B.rubato(0.05, phrase=2, shape="cradle")
+arp_b.harmony(B_HARM1, slots="half", octave=2, pattern="0 2 3 4 3 2",
+              unit=1 / 3)
+arp_b.harmony(B_HARM2, slots="half", octave=2, pattern="0 2 4 5 4 2",
+              unit=1 / 3, avoid=alto_v)
+B.pedal("half", depth=92)
+B.rubato(0.05, phrase=3, shape="cradle")
 s.tempo_change("B", 1, 72)
-s.ritardando("B", 15, 17, 60)
+s.ritardando("B", 16, 19, 58)
 
 # ── DEVELOPMENT: the motif through four keys, then the bells ──
 D = s.section("DEV")

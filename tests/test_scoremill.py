@@ -2781,6 +2781,309 @@ def test_mcp_variant_key_transposition_and_playback_tools():
         restore()
 
 
+def test_inline_split_voice_polyphony_and_rollback():
+    s = Song(key="C", tempo=96)
+    a = s.section("A")
+    rh = a.voice("rh")
+    rh.bars("c5w | g5h f5h // c5q b4q a4q g4q | e5w |")
+    a.voice("lh").bars("c3w | g2h g2h | c3w |")
+    s.arrange("A")
+    assert abs(a.length_beats() - 12.0) < 1e-9
+    assert s.lint(quiet=True, mode="homophonic") == []
+    # Multi-track MIDI merges rh and rh__2 onto one 'rh' track after conductor.
+    mid = s._midifile(tracks=True)
+    assert [t.name for t in mid.tracks[1:]] == ["rh", "lh"]
+    ly = s.to_lilypond()
+    assert "\\new PianoStaff" in ly and "\\voiceOne" in ly
+    # Failed second branch rolls back atomically without leaving rh__2 behind.
+    v_fail = Song().section("F").voice("rh")
+    v_fail.bars("c5w |")
+    try:
+        v_fail.bars("g5h f5h // c5q b4q |")
+        raise AssertionError("split-voice bar check did not fire")
+    except CompositionError as e:
+        assert "short by 2.0" in str(e)
+    assert abs(v_fail.total_beats() - 4.0) < 1e-9
+    assert len(v_fail.section.voices) == 1
+    # Counterpoint lint catches parallel fifths between inline '//' layers.
+    p_song = Song()
+    p_song.section("P").voice("rh").bars("g4h a4h // c4h d4h |")
+    p_song.arrange("P")
+    assert any("parallel fifths" in f for f in p_song.lint(quiet=True))
+
+
+def test_ornaments_slurs_half_pedal_and_controllers():
+    import shutil
+    import tempfile
+    s = Song(key="C", tempo=120, humanize=0, expressive=False)
+    sec = s.section("A")
+    v = sec.voice("lead", program=40, channel=1)
+    v.bars(
+        "halfped expr:90 mod:40 slur c5q%m d5q%w e5q%t f5q endslur |"
+        " bend:+50 g5h bend:0 touch:75 c5h lift |"
+    )
+    v.cc_ramp(11, 0.0, 4.0, 60, 110, steps=4)
+    v.bend_ramp(4.0, 6.0, 0.0, -50.0, steps=4)
+    sec.pedal("bar", depth=64)
+    s.arrange("A")
+    evs = s.events()
+    kinds = {e[1] for e in evs}
+    assert {"on", "off", "cc64", "cc", "bend", "touch"} <= kinds
+    assert any(e[1] == "cc64" and e[3] == 64 for e in evs)
+    ly = s.to_lilypond(piano=False)
+    for token in ("\\prall", "\\mordent", "\\turn", "(", ")", "1/2 ped."):
+        assert token in ly, token
+    d = tempfile.mkdtemp()
+    try:
+        p = s.save(os.path.join(d, "ctrl.mid"))
+        rt = Song.from_midi(p)
+        rt_v = rt.sections["MIDI"].voices[0]
+        assert any(ck == "cc" and ca == 11 for _b, ck, ca, _cv in rt_v.controls)
+        assert any(ck == "bend" for _b, ck, _ca, _cv in rt_v.controls)
+        assert any(pk == "halfped" for _b, pk in rt_v.pedal_marks)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    # Unclosed slur raises at validation.
+    bad = Song()
+    bad.section("B").voice("m").bars("slur c5h d5h |")
+    try:
+        bad.report()
+        raise AssertionError("unclosed slur check did not fire")
+    except CompositionError as e:
+        assert "endslur" in str(e)
+
+
+def test_functional_harmony_modulations_and_non_tertian():
+    # Secondary dominant V7/V, Neapolitan bII, and modulation C -> G major.
+    s = Song(key="C", tempo=100)
+    a = s.section("A")
+    a.voice("lh").harmony(
+        "C D7 G7 C | Db G7 C C | G C D7 G | Am7 D7 G G",
+        style="block", octave=3,
+    )
+    s.arrange("A")
+    rn = s.roman_numerals(per="bar", modulations=True)
+    by_bar = {r["at"]: r for r in rn}
+    assert by_bar["bar 1 beat 1"]["roman"] == "I"
+    assert by_bar["bar 2 beat 1"]["roman"] == "V7/V"
+    assert by_bar["bar 2 beat 1"]["function"] == "sec-D"
+    assert by_bar["bar 5 beat 1"]["roman"] == "bII"
+    # Second half establishes and cadences in G major.
+    assert any(r["key"] == "G" and r["modulated"] for r in rn[6:])
+    assert s.chords(per="bar", functional=True) == rn
+    # Non-tertian cluster and 5-note quartal stacks.
+    nt = Song(key="C")
+    nt.section("N").voice("x").bars(
+        "[c4 c#4 d4]w | [c3 f3 bb3 eb4 ab4]w |"
+    )
+    nt.arrange("N")
+    ch = [c["chord"] for c in nt.chords(per="bar")]
+    assert "cluster" in ch[0] and "quartal" in ch[1]
+
+
+def test_musicxml_and_mxl_roundtrip():
+    import shutil
+    import tempfile
+    s = Song(tempo=92, time="3/4", key="Eb", title="Nocturne XML",
+             composer="Test Suite")
+    a = s.section("A")
+    a.voice("rh").bars(
+        "!p slur +d5 eb5q.%m f5e g5q | ab5h. // c5q bb4q g4q endslur |"
+        " M:4/4 K:Cm [c5 eb5 g5 c6]w&^ |"
+    )
+    a.voice("lh").bars("eb2h. | ab1h. | M:4/4 K:Cm [c2 g2]w^ |")
+    s.arrange("A")
+    d = tempfile.mkdtemp()
+    try:
+        xml_path = os.path.join(d, "score.musicxml")
+        mxl_path = os.path.join(d, "score.mxl")
+        xml_text = s.to_musicxml(xml_path)
+        s.to_musicxml(mxl_path)
+        assert '<score-partwise version="4.0">' in xml_text
+        assert "<staves>2</staves>" in xml_text
+        assert "<inverted-mordent" in xml_text and "<arpeggiate" in xml_text
+        for src in (xml_path, mxl_path, xml_text):
+            back = Song.from_musicxml(src)
+            assert back.title == "Nocturne XML"
+            assert back.composer == "Test Suite"
+            assert back.key == "Eb" and back.time_sig == "3/4"
+            sec = back.sections["MusicXML"]
+            assert sec.meters == {3: "4/4"} and sec.keys == {3: "Cm"}
+            assert abs(sec.length_beats() - 10.0) < 1e-6
+            assert "\\new PianoStaff" in back.to_lilypond()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_from_midi_split_sections_rolls_ties_and_quintuplets():
+    import shutil
+    import tempfile
+    s = Song(tempo=108, time="4/4", key="Dm", humanize=0, expressive=False)
+    a = s.section("A")
+    a.voice("rh").bars(
+        "[d4 f4 a4 d5]h& {d5 e5 f5 g5 a5}q {d5 e5 f5 g5 a5 bb5 c#6}q |"
+        " d5h a4h~ | a4h d5h |"
+    )
+    a.voice("lh").bars("d2w | a1w | d2w |")
+    b = s.section("B", key="F", time="3/4")
+    b.voice("rh").bars("[f4 a4 c5 f5]h.& |")
+    b.voice("lh").bars("f2h. |")
+    s.arrange("A B A")
+    d = tempfile.mkdtemp()
+    try:
+        p = s.save(os.path.join(d, "multi.mid"))
+        # Default grid=48 recovers rolled chords, 5-tuplets, and 7-tuplets!
+        rt = Song.from_midi(p, split_sections=True, split_bars=True)
+        assert rt.order == ["A", "B", "A"]
+        assert set(rt.sections) == {"A", "B"}
+        assert rt.sections["B"].key == "F"
+        assert rt.sections["B"].time_sig == "3/4"
+        a_rh = next(v for v in rt.sections["A"].voices if v.name.endswith(".rh"))
+        assert a_rh.notes[0].roll is True and len(a_rh.notes[0].pitches) == 4
+        # Cross-bar tied a4w (split across bar 2 -> bar 3) carries tie=True.
+        assert any(n.tie and n.pitches == [69] for n in a_rh.notes)
+        ly = rt.to_lilypond()
+        assert "\\arpeggio" in ly
+        assert "\\tuplet 5/4" in ly and "\\tuplet 7/4" in ly
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_jukebox_hmac_auth_and_player_seek():
+    import shutil
+    import socket
+    import tempfile
+    import threading
+    import time
+    outs = []
+    port, restore = _start_forwarder(outs, token="s3cr3t-key")
+    d = tempfile.mkdtemp()
+    try:
+        # Unauthenticated raw client is rejected without opening MIDI output.
+        bad_sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+        _challenge = bad_sock.recv(24)
+        bad_sock.sendall(b"\x00" * 32)
+        time.sleep(0.25)
+        bad_sock.close()
+        assert outs == []
+
+        # Wrong token raises or disconnects without opening output.
+        try:
+            wrong = jukebox.NetworkOutput("127.0.0.1", port, token="wrong")
+            wrong.send(jukebox.mido.Message("note_on", note=60, velocity=64))
+            time.sleep(0.25)
+            wrong.close()
+        except OSError:
+            pass
+        assert outs == []
+
+        # Valid token authenticates and streams MIDI; wrong newcomer does not displace it.
+        good = jukebox.NetworkOutput("127.0.0.1", port, token="s3cr3t-key")
+        time.sleep(0.25)
+        good.send(jukebox.mido.Message("note_on", note=64, velocity=70))
+        time.sleep(0.25)
+        assert len(outs) == 1
+        intruder = socket.create_connection(("127.0.0.1", port), timeout=3)
+        _ = intruder.recv(24)
+        intruder.sendall(b"\xff" * 32)
+        time.sleep(0.25)
+        intruder.close()
+        good.send(jukebox.mido.Message("note_on", note=67, velocity=70))
+        time.sleep(0.25)
+        assert len(outs) == 1
+        assert [m.note for m in outs[0].sent if m.type == "note_on"] == [64, 67]
+        good.close()
+
+        # Player.seek() jumps mid-piece while replaying channel program & CC state.
+        s = Song(tempo=120)
+        a = s.section("A")
+        v = a.voice("lead", program=73, channel=2)
+        v.bars("expr:88 c4w | e4w | g4w |")
+        s.arrange("A")
+        mid_p = s.save(os.path.join(d, "seek.mid"))
+        done = threading.Event()
+        player = jukebox.Player(remote=("127.0.0.1", port),
+                                on_finish=done.set, token="s3cr3t-key")
+        player.play(mid_p, start_s=3.9)    # jump past bars 1-2 right before bar 3 (g4=67 at 4.0s)
+        assert done.wait(5.0)
+        player.close()
+        played_notes = [m.note for m in outs[-1].sent if m.type == "note_on"]
+        progs = [m.program for m in outs[-1].sent
+                 if m.type == "program_change" and m.channel == 2]
+        cc11 = [m.value for m in outs[-1].sent
+                if m.type == "control_change" and m.channel == 2 and m.control == 11]
+        assert 60 not in played_notes and 64 not in played_notes
+        assert 67 in played_notes
+        assert 73 in progs and 88 in cc11
+    finally:
+        restore()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_mcp_musicxml_functional_harmony_and_package_cleanliness():
+    import shutil
+    import tempfile
+    import zipfile
+    import mcp_server
+
+    def call(tool, *args, **kwargs):
+        return getattr(tool, "fn", tool)(*args, **kwargs)
+
+    spec = {
+        "title": "MCP Suite", "tempo": 120, "key": "C",
+        "sections": [{
+            "name": "A", "pedal": "bar", "pedal_depth": 64,
+            "voices": [{
+                "name": "rh",
+                "bars": "slur c5h%m d5h // e4w endslur | g5w |",
+                "controls": [{"kind": "cc", "control": 11, "beat": 0, "value": 95}],
+            }, {
+                "name": "lh",
+                "bars": "c3w | d3h g2h |",
+            }],
+        }],
+        "arrange": "A",
+    }
+    fh = call(mcp_server.functional_harmony, spec, per="half")
+    assert "error" not in fh and fh["harmony"][0]["roman"] == "I"
+    d = tempfile.mkdtemp()
+    try:
+        mxl_p = os.path.join(d, "mcp.mxl")
+        mx = call(mcp_server.musicxml, spec, path=mxl_p)
+        assert "error" not in mx and os.path.exists(mxl_p)
+        an = call(mcp_server.analyze_musicxml, mxl_p, per="bar")
+        assert "error" not in an and an["report"]["duration_s"] > 0
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+    # Verify built wheel installs ONLY the `scoremill/` package (no top-level
+    # `jukebox.py` or `mcp_server.py` pollution) and includes `py.typed`.
+    import setuptools.build_meta as bm
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    wd = tempfile.mkdtemp()
+    old_cwd = os.getcwd()
+    try:
+        src_cp = os.path.join(wd, "src")
+        out_cp = os.path.join(wd, "dist")
+        os.makedirs(out_cp)
+        shutil.copytree(
+            repo_root, src_cp,
+            ignore=shutil.ignore_patterns(".git", "__pycache__", "sketches",
+                                          "dist", "build", "*.egg-info"),
+        )
+        os.chdir(src_cp)
+        whl_name = bm.build_wheel(out_cp)
+        with zipfile.ZipFile(os.path.join(out_cp, whl_name)) as zf:
+            names = set(zf.namelist())
+        assert "jukebox.py" not in names and "mcp_server.py" not in names
+        assert "scoremill.py" not in names
+        assert {"scoremill/__init__.py", "scoremill/jukebox.py",
+                "scoremill/mcp_server.py", "scoremill/py.typed"} <= names
+    finally:
+        os.chdir(old_cwd)
+        shutil.rmtree(wd, ignore_errors=True)
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

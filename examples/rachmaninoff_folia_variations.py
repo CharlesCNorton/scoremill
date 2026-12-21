@@ -414,7 +414,7 @@ cd.voice("bells", vel=26).bars(
 cd.voice("lh").bars(
     "!pp [d2 a2 f3]h. | [d2 a2 f3]h. | [d2 a2 f3]h. | [d2 g2 b2]h. |"
     " [d2 a2 f3]h. | [a1 e2 g2]h. | [d1 d2]h. | !ppp [d1 a1 d2]h.^~ |")
-cd.pedal("bar")
+cd.pedal(1, depth=64)
 cd.soft()
 s.tempo_change("CODA", 1, 56)
 s.ritardando("CODA", 5, 9, 38)

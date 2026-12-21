@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scoremill"
-version = "0.8.4"
+version = "0.9.0"
 description = "Text-notation MIDI composition library designed for language-model agents"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = ["mido>=1.3"]
-keywords = ["midi", "music", "composition", "notation", "agents", "llm"]
+keywords = ["midi", "music", "composition", "notation", "musicxml", "lilypond", "agents", "llm"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Sound/Audio :: MIDI",
+    "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
@@ -23,12 +24,20 @@ mcp = ["mcp>=1.0"]
 
 [project.scripts]
 scoremill = "scoremill:main"
-scoremill-jukebox = "jukebox:main"
-scoremill-mcp = "mcp_server:main"
+scoremill-jukebox = "scoremill.jukebox:main"
+scoremill-mcp = "scoremill.mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/CharlesCNorton/scoremill"
 Issues = "https://github.com/CharlesCNorton/scoremill/issues"
 
 [tool.setuptools]
-py-modules = ["scoremill", "mcp_server", "jukebox"]
+packages = ["scoremill"]
+
+[tool.setuptools.package-data]
+scoremill = ["py.typed"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = false
