@@ -50,9 +50,12 @@ SONG SPEC (the shape every build tool takes)
       "transpose": 0
     }
 """
+from __future__ import annotations
+
 import os
 import sys
 import tempfile
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -205,12 +208,15 @@ def _build(spec: dict) -> Song:
                               octave=vd.get("octave", 4),
                               program=vd.get("program", 0),
                               channel=vd.get("channel", 0),
-                              absolute=vd.get("absolute", False))
+                              absolute=vd.get("absolute", False),
+                              transpose=vd.get("transpose", 0))
             if vd.get("bars"):
                 dyns = vd.get("dynamics")
                 if isinstance(dyns, dict):
                     dyns = {int(k): val for k, val in dyns.items()}
                 v.bars(vd["bars"], dynamics=dyns)
+            if vd.get("lyrics"):
+                v.lyrics(vd["lyrics"])
             h = vd.get("harmony")
             if h:
                 avoid = None
@@ -268,6 +274,18 @@ def _build(spec: dict) -> Song:
         if sd.get("swing"):
             sw = sd["swing"]
             sec.swing(sw.get("amount", 0.62), sw.get("unit", "eighth"))
+        if sd.get("repeat") is not None:
+            rep = sd["repeat"]
+            if isinstance(rep, dict):
+                sec.repeat(rep.get("times", 2), endings=rep.get("endings"))
+            else:
+                sec.repeat(rep)
+    for sg in spec.get("staff_groups", []):
+        s.staff_group(
+            _need(sg, "name", "a staff_group"),
+            _need(sg, "roles", "a staff_group"),
+            bracket=sg.get("bracket", "bracket"),
+        )
     for tc in spec.get("tempo_changes", []):
         s.tempo_change(*(_need(tc, k, "a tempo change")
                          for k in ("section", "bar", "bpm")))
@@ -366,7 +384,8 @@ def functional_harmony(spec: dict, per: str = "bar",
 
 
 @mcp.tool()
-def musicxml(spec: dict, path: str = "", piano: str = "") -> dict:
+def musicxml(spec: dict, path: str = "", piano: str = "",
+             auto_ottava: bool = False) -> dict:
     """Build the song and return MusicXML 4.0 source; also write it to
     `path` when given (compressed '.mxl' when `path` ends with '.mxl',
     else UTF-8 XML)."""
@@ -375,7 +394,9 @@ def musicxml(spec: dict, path: str = "", piano: str = "") -> dict:
             raise CompositionError(
                 'musicxml: piano is "", "auto", "true", or "false"')
         p_opt = None if piano in ("", "auto") else (piano == "true")
-        xml = build_song(spec).to_musicxml(path or None, piano=p_opt)
+        xml = build_song(spec).to_musicxml(
+            path or None, piano=p_opt, auto_ottava=auto_ottava
+        )
         res = {"musicxml": xml}
         if path:
             res["path"] = path
@@ -419,7 +440,8 @@ def save_midi(spec: dict, path: str) -> dict:
 
 
 @mcp.tool()
-def lilypond(spec: dict, path: str = "", piano: str = "") -> dict:
+def lilypond(spec: dict, path: str = "", piano: str = "",
+             auto_ottava: bool = False) -> dict:
     """Build the song and return engraved LilyPond source; also write it
     to `path` when given. `piano` is "" (automatic grand-staff folding
     for solo piano scores), "true" (force two-staff PianoStaff), or
@@ -430,8 +452,8 @@ def lilypond(spec: dict, path: str = "", piano: str = "") -> dict:
             raise CompositionError(
                 'lilypond: piano is "", "auto", "true", or "false"')
         p_opt = None if piano in ("", "auto") else (piano == "true")
-        return {"lilypond": build_song(spec).to_lilypond(path or None,
-                                                         piano=p_opt)}
+        return {"lilypond": build_song(spec).to_lilypond(
+            path or None, piano=p_opt, auto_ottava=auto_ottava)}
     return _guard(go)
 
 
@@ -601,6 +623,98 @@ def play_song(spec: dict, port: str = "", remote: str = "",
                 "start_s": max(0.0, float(start_s)),
                 "duration_s": s.report()["duration_s"]}
     return _guard(go)
+
+
+@mcp.tool()
+def to_notation(spec: dict) -> dict:
+    """Build the song from `spec` and decompile every section back into
+    compact, bar-checked scoremill notation `{section: {role: text}}`."""
+    return _guard(lambda: {"notation": build_song(spec).to_notation()})
+
+
+@mcp.tool()
+def to_script(spec: dict, path: str = "") -> dict:
+    """Build the song from `spec` and emit a standalone Python script
+    reconstructing it through scoremill's `Song` API; optionally save to
+    `path`."""
+    def go():
+        scr = build_song(spec).to_script()
+        res = {"script": scr}
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(scr)
+            res["path"] = path
+        return res
+    return _guard(go)
+
+
+@mcp.tool()
+def decompile_midi(path: str, grid: int = 48,
+                   split_sections: bool = True,
+                   as_script: bool = False) -> dict:
+    """Read a Standard MIDI File at `path` and decompile it into compact,
+    editable scoremill text notation (and a runnable Python script when
+    `as_script=True`), returning its report alongside."""
+    def go():
+        try:
+            s = Song.from_midi(path, grid=grid or None,
+                               split_sections=split_sections,
+                               split_bars=True)
+        except (OSError, EOFError, ValueError) as e:
+            return {"error": f"cannot read {path}: {e}"}
+        out: dict[str, Any] = {"notation": s.to_notation(), "report": s.report()}
+        if as_script:
+            out["script"] = s.to_script()
+        return out
+    return _guard(go)
+
+
+@mcp.tool()
+def decompile_musicxml(path: str, as_script: bool = False) -> dict:
+    """Read a MusicXML 3.x/4.0 file (`.musicxml`, `.xml`, or `.mxl`) at
+    `path` and decompile it into editable scoremill text notation (and a
+    runnable Python script when `as_script=True`)."""
+    def go():
+        s = Song.from_musicxml(path)
+        out: dict[str, Any] = {"notation": s.to_notation(), "report": s.report()}
+        if as_script:
+            out["script"] = s.to_script()
+        return out
+    return _guard(go)
+
+
+@mcp.tool()
+def render_wav(spec: dict, path: str, sample_rate: int = 44100,
+               only: str = "", normalize: bool = True,
+               soundfont: str = "") -> dict:
+    """Build the song from `spec`, synthesize a stereo 16-bit PCM `.wav`
+    file at `path` (using the built-in multi-harmonic MPE synthesizer or
+    `fluidsynth` when `soundfont` names an `.sf2`), and return `path`
+    plus acoustic verification metrics."""
+    def go():
+        s = build_song(spec)
+        s.to_wav(path, sample_rate=sample_rate, only=only or None,
+                 normalize=normalize, soundfont=soundfont or None)
+        return {
+            "path": path,
+            "audio_report": s.audio_report(
+                sample_rate=min(sample_rate, 44100),
+                only=only or None,
+                normalize=normalize,
+            ),
+        }
+    return _guard(go)
+
+
+@mcp.tool()
+def audio_check(spec: dict, sample_rate: int = 22050,
+                only: str = "", normalize: bool = True) -> dict:
+    """Synthesize the song from `spec` in memory and return acoustic
+    verification metrics (`peak_dbfs`, `rms_dbfs`, `crest_factor_db`,
+    `dynamic_range_db`, `clipping_samples`, `silence_ratio`,
+    `spectral_centroid_hz`)."""
+    return _guard(lambda: build_song(spec).audio_report(
+        sample_rate=sample_rate, only=only or None, normalize=normalize))
 
 
 @mcp.tool()

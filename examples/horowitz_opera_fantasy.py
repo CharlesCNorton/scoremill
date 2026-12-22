@@ -83,12 +83,14 @@ I.voice("rh").bars(
     " !ff " + cascade + " |"
     " [an4 c#5 en5 gn5 an5]h>&^ rh | rw^ |"
     " !mp rh [fn4 an4 cn5]h | rh [dn4 fn4 bb4]h^ |"
-    " !p rh [en4 gn4 bb4 cn5]h | [en4 gn4 bb4 cn5]w&^ |")
+    " !p rh [en4 gn4 bb4 cn5]h | [en4 gn4 bb4 cn5]w& |"
+    " !pp slur an4q bb4e an4e gn4q%t fn4e en4e endslur // dn4w^ |")
 I.voice("lh").bars(
     "!p [dn1 dn2]w | !ff [dn1 dn2]q> rq rh | [an0 an1]h>^ rh | rw^ |"
     " !mp [cn3 cn4]q. [dn3 dn4]e [cn3 cn4]q [an2 an3]q | [bb2 bb3]h^ rh |"
-    " !p [cn3 cn4]q. [dn3 dn4]e [cn3 cn4]q [fn3 fn4]q | [cn3 cn4]w^ |")
-I.pedal("bar")
+    " !p [cn3 cn4]q. [dn3 dn4]e [cn3 cn4]q [fn3 fn4]q | [cn3 cn4]w |"
+    " !pp [cn2 cn3]w^ |")
+I.pedal("bar", depth=76)
 s.tempo_change("INTRO", 5, 58)
 
 # ── ARIA: the voice in the middle, filigree above ──
@@ -102,13 +104,23 @@ AH = ["F", "F", "Bb", "Bb", "F/C", "F/C", "C7", "C7", "F", "F", "Gm7", "Gm7",
 ABASS = {"F": "[f1 f2]", "Bb": "[bb0 bb1]", "F/C": "[c2 c3]", "C7": "[c2 c3]",
          "Gm7": "[g1 g2]", "Dm": "[d2 d3]", "Gm": "[g1 g2]", "F/A": "[a1 a2]"}
 AR = s.section("ARIA", key="F")
-AR.voice("voice").bars(join(dyn(ARIA, {0: "!mf", 8: "cresc", 11: "!f",
-                                       13: "dim", 15: "!mf"})))
+aria_slur = list(ARIA)
+aria_slur[0] = "slur " + aria_slur[0]
+aria_slur[3] = "e5h.%t c5q endslur"
+aria_slur[4] = "slur " + aria_slur[4]
+aria_slur[7] = aria_slur[7] + " endslur"
+aria_slur[8] = "slur " + aria_slur[8]
+aria_slur[9] = "f5h.%t d5q"
+aria_slur[11] = aria_slur[11] + " endslur"
+aria_slur[12] = "slur " + aria_slur[12]
+aria_slur[15] = aria_slur[15] + " endslur"
+AR.voice("voice").bars(join(dyn(aria_slur, {0: "!mf", 8: "cresc", 11: "!f",
+                                            13: "dim", 15: "!mf"})))
 AR.voice("filigree", vel=30).harmony(" ".join(AH), slots="half", octave=6,
                                      pattern="1 2 3 2 1 2 3 2", unit=0.25)
 AR.voice("bass").bars("!mp " + join(
     f"{ABASS[a]}h {ABASS[b]}h" for a, b in zip(AH[0::2], AH[1::2])))
-AR.pedal("half")
+AR.pedal("half", depth=64)
 AR.rubato(0.05, phrase=2, shape="cradle")
 s.tempo_change("ARIA", 1, 63)
 
@@ -125,17 +137,19 @@ A2.pedal("half")
 A2.rubato(0.05, phrase=2, shape="arch")
 s.tempo_change("ARIA2", 1, 66)
 
-# ── CADENZA ──
+# ── CADENZA (3-bar vocal bravura expansion) ──
 up = " ".join(nm(p) + "t" for p in (77, 79, 81, 82, 84, 86, 88, 89, 91, 93,
                                      94, 96, 98, 100, 101, 103))
 down = " ".join(nm(p) + "t" for p in range(101, 85, -1))
 CZ = s.section("CADENZA", key="F")
-CZ.voice("rh").bars("!mf " + up + " cresc " + down + " | !f dn6h%^"
-                    " [fn5 gn5 bn5 dn6]h&^ |")
-CZ.voice("lh").bars("!mf rw | !f [gn1 gn2]w^ |")
-CZ.pedal("bar")
+CZ.voice("rh").bars(
+    "!mf " + up + " cresc " + down + " |"
+    " !f slur fn5q%t gn5e an5e bn5q cn6e c#6e endslur |"
+    " !ff dn6h%^ [fn5 gn5 bn5 dn6]h&^ |")
+CZ.voice("lh").bars("!mf rw | !f [gn2 fn3]w | !ff [gn1 gn2]w^ |")
+CZ.pedal("bar", depth=76)
 s.tempo_change("CADENZA", 1, 72)
-s.tempo_change("CADENZA", 2, 54)
+s.tempo_change("CADENZA", 3, 54)
 
 # ── CORO: the chorus, twice ──
 CO = ["c5e g5e e5e g5e", "c6q g5q", "b5e g5e d5e f5e", "e5q c5q",
@@ -176,21 +190,23 @@ s.tempo_change("CORO2", 1, 120)
 # ── DUET ──
 D = s.section("DUET", key="Bb")
 D.voice("soprano").bars(
-    "!mf dn5q. fn5e bb5q. an5e | gn5h. dn5q | eb5q. gn5e cn6q. bb5e |"
-    " an5h. rq | (rw |)*4"
-    " cresc gn5q. an5e bb5q gn5q | !f eb6h. bb5q | dim cn6q. bb5e an5q gn5q |"
-    " !mf fn5h. rq | fn5q. bb5e dn6q bb5q | cresc eb6h. cn6q |"
-    " !f an5q. bb5e cn6q an5q | dim bb5w^ !mp |")
+    "!mf slur dn5q. fn5e bb5q. an5e | gn5h. dn5q | eb5q. gn5e cn6q. bb5e |"
+    " an5h. endslur rq | (rw |)*4"
+    " cresc slur gn5q. an5e bb5q gn5q | !f eb6h. bb5q | dim cn6q. bb5e an5q gn5q |"
+    " !mf fn5h. endslur rq | slur fn5q. bb5e dn6q bb5q | cresc eb6h. cn6q |"
+    " !f an5q. bb5e cn6q an5q | dim bb5w^ endslur !mp |")
 D.voice("baritone").bars(
-    "(rw |)*4 !mf dn3q. fn3e bb3q. an3e | eb4h. cn4q |"
-    " an3q. cn4e eb4q. fn4e | dn4w |"
-    " cresc bb3q. cn4e dn4q bb3q | !f gn3h. gn3q | dim eb4q. dn4e cn4q bb3q |"
-    " !mf an3h. rq | dn4q. fn4e fn4q dn4q | cresc gn3h. an3q |"
-    " !f fn3q. gn3e an3q cn4q | dim dn4w^ !mp |")
-D.voice("harp", vel=32).harmony(
-    "Bb Gm Eb F7 Bb Cm7 F7 Bb Gm Eb Cm F7 Bb Eb F7 Bb", octave=1,
-    pattern="0 1 2 3 2 1 2 1", unit=0.5)
-D.pedal("bar")
+    "(rw |)*4 !mf slur dn3q. fn3e bb3q. an3e | eb4h. cn4q |"
+    " an3q. cn4e eb4q. fn4e | dn4w endslur |"
+    " cresc slur bb3q. cn4e dn4q bb3q | !f gn3h. gn3q | dim eb4q. dn4e cn4q bb3q |"
+    " !mf an3h. endslur rq | slur dn4q. fn4e fn4q dn4q | cresc gn3h. an3q |"
+    " !f fn3q. gn3e an3q cn4q | dim dn4w^ endslur !mp |")
+dh = D.voice("harp", vel=32)
+dh.harmony("Bb Gm Eb F7 Bb Cm7 F7 Bb", octave=1,
+           pattern="0 1 2 3 2 1 2 1", unit=0.5)
+dh.harmony("Gm Eb Cm F7 Bb Eb F7 Bb", octave=1,
+           pattern="0 2 3 4 3 2 1 2", unit=0.5)
+D.pedal("half", depth=72)
 D.rubato(0.05, phrase=2, shape="cradle")
 s.tempo_change("DUET", 1, 60)
 s.ritardando("DUET", 15, 17, 46)

@@ -153,7 +153,7 @@ def _split_piano_hands(sec: "Section") -> tuple[list["Voice"], list["Voice"]]:
 def _collapse_voice_events(v: "Voice") -> list[dict[str, Any]]:
     """Collapse expanded ornament notes (`Note.trill`) back into single
     notated events carrying their ornament kind, and attach graces,
-    dynamics, hairpins, slurs, and pedal marks by beat offset."""
+    dynamics, hairpins, slurs, cents, and lyrics by note offset."""
     from . import _ornament
 
     slur_starts: dict[int, str] = getattr(v, "slurs", {})
@@ -182,6 +182,7 @@ def _collapse_voice_events(v: "Voice") -> list[dict[str, Any]]:
                 "beats": total,
                 "pitches": list(last_n.pitches),
                 "spell": last_n.spell,
+                "cents": getattr(last_n, "cents", None),
                 "vel": last_n.vel,
                 "gate": last_n.gate,
                 "tie": last_n.tie,
@@ -194,6 +195,7 @@ def _collapse_voice_events(v: "Voice") -> list[dict[str, Any]]:
                 "hairpin": v.hairpins.get(i),
                 "slur_start": i in slur_starts,
                 "slur_stop": (j in slur_ends) or (i in slur_ends),
+                "lyric": None,
             })
             graces = []
             pos += total
@@ -204,6 +206,7 @@ def _collapse_voice_events(v: "Voice") -> list[dict[str, Any]]:
             "beats": n.beats,
             "pitches": list(n.pitches),
             "spell": n.spell,
+            "cents": getattr(n, "cents", None),
             "vel": n.vel,
             "gate": n.gate,
             "tie": n.tie,
@@ -216,25 +219,101 @@ def _collapse_voice_events(v: "Voice") -> list[dict[str, Any]]:
             "hairpin": v.hairpins.get(i),
             "slur_start": i in slur_starts,
             "slur_stop": i in slur_ends,
+            "lyric": None,
         })
         graces = []
         pos += n.beats
         i += 1
+
+    lyr_q = list(getattr(v, "lyric_syllables", ()))
+    prev_tied = False
+    for ev in events:
+        has_p = bool(ev["pitches"])
+        if has_p and not prev_tied and lyr_q:
+            s_txt, s_kind = lyr_q.pop(0)
+            if s_kind != "skip":
+                ev["lyric"] = (s_txt, s_kind)
+        prev_tied = has_p and bool(ev["tie"])
     return events
 
 
+def _compute_voice_ottavas(v: "Voice", auto_ottava: bool) -> list[tuple[float, int]]:
+    ott = list(getattr(v, "ottavas", ()))
+    if ott or v.drums or not auto_ottava:
+        return ott
+    t_semi = getattr(v, "written_transpose", 0)
+    cur_o = 0
+    pos_b = 0.0
+    res: list[tuple[float, int]] = []
+    for n in v.notes:
+        if n.grace:
+            continue
+        if n.pitches:
+            wps = [p - t_semi for p in n.pitches]
+            want = 1 if min(wps) >= 84 else (-1 if max(wps) <= 35 else 0)
+            if want != cur_o:
+                res.append((round(pos_b, 6), want))
+                cur_o = want
+        pos_b += n.beats
+    if cur_o != 0:
+        res.append((round(pos_b, 6), 0))
+    return res
+
+
 def to_musicxml(song: "Song", path: str | None = None, *,
-                piano: bool | None = None) -> str:
+                piano: bool | None = None,
+                auto_ottava: bool = False) -> str:
     """Export `song` to MusicXML 4.0 (`<score-partwise version="4.0">`).
     When `path` ends with '.mxl', writes a compressed MusicXML archive
     containing `META-INF/container.xml` and `score.musicxml`; when `path`
     is any other path, writes UTF-8 XML. Always returns the XML string."""
-    from . import KEYS, _resolve_key
+    from . import (
+        CompositionError,
+        KEYS,
+        _SEMI_STEPS,
+        _resolve_key,
+        _transpose_key,
+        _transpose_spelled,
+    )
 
-    order = song.order or list(song.sections)
+    eng_order = song._engraving_order()
+    measure_sections: list[tuple[str, dict[str, Any]]] = []
+    all_sec_names: list[str] = []
+    for sname in eng_order:
+        if sname not in song.sections:
+            raise CompositionError(
+                f"unknown section '{sname}' — sections are {list(song.sections)}"
+            )
+        if sname not in all_sec_names:
+            all_sec_names.append(sname)
+        sec_o = song.sections[sname]
+        if sec_o.repeat_times > 1:
+            if sec_o.repeat_endings:
+                measure_sections.append((sname, {"fwd": True}))
+                n_ends = len(sec_o.repeat_endings)
+                for ei, ename in enumerate(sec_o.repeat_endings, start=1):
+                    if ename not in song.sections:
+                        raise CompositionError(
+                            f"section '{sname}' repeat ending '{ename}' does not exist"
+                        )
+                    if ename not in all_sec_names:
+                        all_sec_names.append(ename)
+                    measure_sections.append((ename, {
+                        "ending": str(ei),
+                        "end_type": "discontinue" if ei == n_ends else "stop",
+                        "bwd": ei < n_ends,
+                    }))
+            else:
+                measure_sections.append((
+                    sname,
+                    {"fwd": True, "bwd_times": sec_o.repeat_times},
+                ))
+        else:
+            measure_sections.append((sname, {}))
+
     roles: list[str] = []
     drum_roles: set[str] = set()
-    for sname in order:
+    for sname in all_sec_names:
         for v in song.sections[sname].voices:
             r = _base_role(v.name.split(".", 1)[1])
             if r not in roles:
@@ -242,16 +321,25 @@ def to_musicxml(song: "Song", path: str | None = None, *,
             if v.drums:
                 drum_roles.add(r)
 
+    has_orchestral_or_vocal = bool(getattr(song, "_staff_groups", ())) or any(
+        getattr(v, "written_transpose", 0) != 0
+        or bool(getattr(v, "lyric_syllables", ()))
+        for sname in all_sec_names
+        for v in song.sections[sname].voices
+    )
+
     pitched_voices = [
-        v for sname in order for v in song.sections[sname].voices if not v.drums
+        v for sname in all_sec_names
+        for v in song.sections[sname].voices if not v.drums
     ]
     fold_piano = False
     if piano is True:
         fold_piano = bool(pitched_voices)
-    elif (piano is None and not drum_roles and len(roles) >= 2
+    elif (piano is None and not has_orchestral_or_vocal
+          and not drum_roles and len(roles) >= 2
           and pitched_voices
           and all(v.program == 0 and v.channel == 0 for v in pitched_voices)):
-        splits = [_split_piano_hands(song.sections[n]) for n in set(order)]
+        splits = [_split_piano_hands(song.sections[n]) for n in set(all_sec_names)]
         fold_piano = any(lo for _up, lo in splits) or len(roles) == 2
 
     root = ET.Element("score-partwise", {"version": "4.0"})
@@ -264,38 +352,76 @@ def to_musicxml(song: "Song", path: str | None = None, *,
         cr.text = song.composer
 
     part_list = ET.SubElement(root, "part-list")
-    part_specs: list[tuple[str, str, bool]] = []  # (part_id, label, is_piano_grand)
+    part_specs: list[tuple[str, str, bool, int]] = []  # (part_id, label, is_grand, t_semi)
     if fold_piano:
         sp = ET.SubElement(part_list, "score-part", {"id": "P1"})
         ET.SubElement(sp, "part-name").text = "Piano"
         mi = ET.SubElement(sp, "midi-instrument", {"id": "P1-I1"})
         ET.SubElement(mi, "midi-channel").text = "1"
         ET.SubElement(mi, "midi-program").text = "1"
-        part_specs.append(("P1", "__piano__", True))
+        part_specs.append(("P1", "__piano__", True, 0))
         for idx_d, dr in enumerate(sorted(drum_roles), start=2):
             pid = f"P{idx_d}"
             spd = ET.SubElement(part_list, "score-part", {"id": pid})
             ET.SubElement(spd, "part-name").text = dr
             mid = ET.SubElement(spd, "midi-instrument", {"id": f"{pid}-I1"})
             ET.SubElement(mid, "midi-channel").text = "10"
-            part_specs.append((pid, dr, False))
+            part_specs.append((pid, dr, False, 0))
     else:
-        for idx_r, role in enumerate(roles, start=1):
-            pid = f"P{idx_r}"
+        starts_at: dict[int, list[tuple[int, str, str]]] = {}
+        stops_at: dict[int, list[int]] = {}
+        for g_idx, (gname, groles, gbracket) in enumerate(
+                getattr(song, "_staff_groups", ()), start=1):
+            idxs = [roles.index(r) for r in groles if r in roles]
+            if idxs:
+                sym = {
+                    "choir": "bracket",
+                    "grand": "brace",
+                    "brace": "brace",
+                    "square": "square",
+                    "none": "none",
+                }.get(gbracket, "bracket")
+                starts_at.setdefault(min(idxs), []).append((g_idx, gname, sym))
+                stops_at.setdefault(max(idxs), []).append(g_idx)
+
+        for r_i, role in enumerate(roles):
+            for g_num, gname, sym in starts_at.get(r_i, ()):
+                pg = ET.SubElement(
+                    part_list, "part-group",
+                    {"number": str(g_num), "type": "start"},
+                )
+                ET.SubElement(pg, "group-name").text = gname
+                ET.SubElement(pg, "group-symbol").text = sym
+            pid = f"P{r_i + 1}"
             sp = ET.SubElement(part_list, "score-part", {"id": pid})
             ET.SubElement(sp, "part-name").text = role
             sample_v = next(
-                (v for sn in order for v in song.sections[sn].voices
+                (v for sn in all_sec_names for v in song.sections[sn].voices
                  if _base_role(v.name.split(".", 1)[1]) == role),
                 None,
             )
             mi = ET.SubElement(sp, "midi-instrument", {"id": f"{pid}-I1"})
             ch_num = 10 if role in drum_roles else ((sample_v.channel if sample_v else 0) + 1)
             ET.SubElement(mi, "midi-channel").text = str(ch_num)
+            t_semi = 0
             if role not in drum_roles:
                 prog = (sample_v.program if sample_v else 0) + 1
                 ET.SubElement(mi, "midi-program").text = str(prog)
-            part_specs.append((pid, role, False))
+                t_semi = getattr(sample_v, "written_transpose", 0) if sample_v else 0
+            part_specs.append((pid, role, False, t_semi))
+            for g_num in stops_at.get(r_i, ()):
+                ET.SubElement(
+                    part_list, "part-group",
+                    {"number": str(g_num), "type": "stop"},
+                )
+
+    def _fmt_alter(alt_i: int, cent_f: float) -> str | None:
+        tot = round(alt_i + cent_f / 100.0, 4)
+        if abs(tot) <= 1e-6:
+            return None
+        if abs(tot - round(tot)) <= 1e-6:
+            return str(int(round(tot)))
+        return f"{tot:.4f}".rstrip("0").rstrip(".")
 
     def emit_note_xml(
         meas_el: ET.Element,
@@ -308,6 +434,7 @@ def to_musicxml(song: "Song", path: str | None = None, *,
         staff_num: int | None,
         flat: bool,
         drums: bool,
+        t_semi: int,
         is_first_seg: bool,
         is_last_seg: bool,
         tie_in: bool,
@@ -330,21 +457,33 @@ def to_musicxml(song: "Song", path: str | None = None, *,
 
         if is_first_seg and ev["graces"]:
             for g in ev["graces"]:
-                for gi, gp in enumerate(sorted(g.pitches)):
+                g_cents = getattr(g, "cents", None)
+                g_ord = sorted(
+                    range(len(g.pitches)),
+                    key=lambda gi_k: (
+                        g.pitches[gi_k],
+                        g_cents[gi_k] if (g_cents and len(g_cents) == len(g.pitches)) else 0.0,
+                    ),
+                )
+                for gi, gk in enumerate(g_ord):
+                    gp = g.pitches[gk]
+                    gc = g_cents[gk] if (g_cents and len(g_cents) == len(g.pitches)) else 0.0
+                    gsp = g.spell[gk] if (g.spell and len(g.spell) == len(g.pitches)) else None
+                    wgp, wgsp = _transpose_spelled(gp, gsp, -t_semi)
                     gn = ET.SubElement(meas_el, "note")
                     ET.SubElement(gn, "grace", {"slash": "yes"})
                     if gi > 0:
                         ET.SubElement(gn, "chord")
                     p_el = ET.SubElement(gn, "pitch")
-                    if g.spell and len(g.spell) == len(g.pitches):
-                        sp = g.spell[g.pitches.index(gp)]
-                        step_s, alt_i, oct_i = sp[0].upper(), sp[1], sp[2]
+                    if wgsp is not None:
+                        step_s, alt_i, oct_i = wgsp[0].upper(), wgsp[1], wgsp[2]
                     else:
-                        step_s, alt_i = (_FLAT_SPELL if flat else _SHARP_SPELL)[gp % 12]
-                        oct_i = gp // 12 - 1
+                        step_s, alt_i = (_FLAT_SPELL if flat else _SHARP_SPELL)[wgp % 12]
+                        oct_i = wgp // 12 - 1
                     ET.SubElement(p_el, "step").text = step_s
-                    if alt_i:
-                        ET.SubElement(p_el, "alter").text = str(alt_i)
+                    alt_txt = _fmt_alter(alt_i, gc)
+                    if alt_txt is not None:
+                        ET.SubElement(p_el, "alter").text = alt_txt
                     ET.SubElement(p_el, "octave").text = str(oct_i)
                     ET.SubElement(gn, "voice").text = str(voice_num)
                     ET.SubElement(gn, "type").text = "eighth"
@@ -352,8 +491,8 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                         ET.SubElement(gn, "staff").text = str(staff_num)
 
         dur_int = max(1, round(piece_beats * _DIVS))
-        pitches = sorted(ev["pitches"])
-        if not pitches:
+        raw_ps = ev["pitches"]
+        if not raw_ps:
             n_el = ET.SubElement(meas_el, "note")
             ET.SubElement(n_el, "rest")
             ET.SubElement(n_el, "duration").text = str(dur_int)
@@ -372,7 +511,19 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                 ET.SubElement(not_el, "fermata")
             return
 
-        for pi, p in enumerate(pitches):
+        ev_cents = ev.get("cents")
+        ordered_idxs = sorted(
+            range(len(raw_ps)),
+            key=lambda idx_p: (
+                raw_ps[idx_p],
+                ev_cents[idx_p] if (ev_cents and len(ev_cents) == len(raw_ps)) else 0.0,
+            ),
+        )
+        for pi, orig_idx in enumerate(ordered_idxs):
+            p = raw_ps[orig_idx]
+            c_val = (ev_cents[orig_idx]
+                     if (ev_cents and len(ev_cents) == len(raw_ps))
+                     else 0.0)
             n_el = ET.SubElement(meas_el, "note")
             if pi > 0:
                 ET.SubElement(n_el, "chord")
@@ -382,16 +533,20 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                 ET.SubElement(unp, "display-octave").text = "5"
             else:
                 p_el = ET.SubElement(n_el, "pitch")
-                if ev["spell"] and len(ev["spell"]) == len(ev["pitches"]):
-                    orig_idx = ev["pitches"].index(p)
-                    lt, alt_i, oct_i = ev["spell"][orig_idx]
+                sp_orig = (ev["spell"][orig_idx]
+                           if (ev["spell"] and len(ev["spell"]) == len(raw_ps))
+                           else None)
+                wp, wsp = _transpose_spelled(p, sp_orig, -t_semi)
+                if wsp is not None:
+                    lt, alt_i, oct_i = wsp
                     step_s = lt.upper()
                 else:
-                    step_s, alt_i = (_FLAT_SPELL if flat else _SHARP_SPELL)[p % 12]
-                    oct_i = p // 12 - 1
+                    step_s, alt_i = (_FLAT_SPELL if flat else _SHARP_SPELL)[wp % 12]
+                    oct_i = wp // 12 - 1
                 ET.SubElement(p_el, "step").text = step_s
-                if alt_i:
-                    ET.SubElement(p_el, "alter").text = str(alt_i)
+                alt_txt = _fmt_alter(alt_i, c_val)
+                if alt_txt is not None:
+                    ET.SubElement(p_el, "alter").text = alt_txt
                 ET.SubElement(p_el, "octave").text = str(oct_i)
             ET.SubElement(n_el, "duration").text = str(dur_int)
             if tie_in:
@@ -444,13 +599,18 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                             ET.SubElement(orn_el, "mordent")
                         elif ev["ornament"] == "turn":
                             ET.SubElement(orn_el, "turn")
-                    if ev["roll"] and len(pitches) > 1:
+                    if ev["roll"] and len(raw_ps) > 1:
                         ET.SubElement(not_el, "arpeggiate")
                 if pi == 0 and is_last_seg:
                     if ev["slur_stop"]:
                         ET.SubElement(not_el, "slur", {"type": "stop", "number": "1"})
                     if ev["hold"]:
                         ET.SubElement(not_el, "fermata")
+            if pi == 0 and is_first_seg and not tie_in and ev.get("lyric"):
+                s_txt, s_kind = ev["lyric"]
+                l_el = ET.SubElement(n_el, "lyric", {"number": "1"})
+                ET.SubElement(l_el, "syllabic").text = s_kind
+                ET.SubElement(l_el, "text").text = s_txt
 
     def slice_events_for_measure(
         evs: list[dict[str, Any]], m_start: float, m_end: float
@@ -470,10 +630,11 @@ def to_musicxml(song: "Song", path: str | None = None, *,
             if ov0 > cursor + 1e-6:
                 rest_ev: dict[str, Any] = {
                     "at": cursor, "beats": ov0 - cursor, "pitches": [],
-                    "spell": None, "vel": 0, "gate": 1.0, "tie": False,
-                    "roll": False, "hold": False, "marks": "",
+                    "spell": None, "cents": None, "vel": 0, "gate": 1.0,
+                    "tie": False, "roll": False, "hold": False, "marks": "",
                     "ornament": None, "graces": [], "dyn": None,
                     "hairpin": None, "slur_start": False, "slur_stop": False,
+                    "lyric": None,
                 }
                 sliced.append((rest_ev, ov0 - cursor, True, True))
             if ov1 - ov0 > 1e-7:
@@ -487,15 +648,16 @@ def to_musicxml(song: "Song", path: str | None = None, *,
         if m_end > cursor + 1e-6:
             tail_ev: dict[str, Any] = {
                 "at": cursor, "beats": m_end - cursor, "pitches": [],
-                "spell": None, "vel": 0, "gate": 1.0, "tie": False,
-                "roll": False, "hold": False, "marks": "",
+                "spell": None, "cents": None, "vel": 0, "gate": 1.0,
+                "tie": False, "roll": False, "hold": False, "marks": "",
                 "ornament": None, "graces": [], "dyn": None,
                 "hairpin": None, "slur_start": False, "slur_stop": False,
+                "lyric": None,
             }
             sliced.append((tail_ev, m_end - cursor, True, True))
         return sliced
 
-    for part_idx, (pid, role_label, is_grand) in enumerate(part_specs):
+    for part_idx, (pid, role_label, is_grand, t_semi) in enumerate(part_specs):
         part_el = ET.SubElement(root, "part", {"id": pid})
         meas_counter = 0
         prev_fifths: int | None = None
@@ -503,7 +665,7 @@ def to_musicxml(song: "Song", path: str | None = None, *,
         prev_time: str | None = None
         prev_bpm: float | None = None
 
-        for sec_idx, sname in enumerate(order):
+        for sec_idx, (sname, rep_info) in enumerate(measure_sections):
             sec = song.sections[sname]
             sec_len = sec.length_beats()
             grid = sec.bar_grid(sec_len) or [(0.0, sec.bpb, 1, sec.time_sig)]
@@ -512,15 +674,26 @@ def to_musicxml(song: "Song", path: str | None = None, *,
 
             if is_grand:
                 up_vs, lo_vs = _split_piano_hands(sec)
-                voice_streams: list[tuple[int, int | None, list[dict[str, Any]], bool]] = []
+                voice_streams: list[tuple[
+                    int, int | None, list[dict[str, Any]], bool,
+                    list[tuple[float, int]], list[tuple[float, str]]
+                ]] = []
                 for vi, v in enumerate(up_vs[:4]):
-                    voice_streams.append((vi + 1, 1, _collapse_voice_events(v), False))
+                    voice_streams.append((
+                        vi + 1, 1, _collapse_voice_events(v), False,
+                        _compute_voice_ottavas(v, auto_ottava),
+                        list(getattr(v, "staff_switches", ())),
+                    ))
                 if not up_vs:
-                    voice_streams.append((1, 1, [], False))
+                    voice_streams.append((1, 1, [], False, [], []))
                 for vi, v in enumerate(lo_vs[:4]):
-                    voice_streams.append((5 + vi, 2, _collapse_voice_events(v), False))
+                    voice_streams.append((
+                        5 + vi, 2, _collapse_voice_events(v), False,
+                        _compute_voice_ottavas(v, auto_ottava),
+                        list(getattr(v, "staff_switches", ())),
+                    ))
                 if not lo_vs:
-                    voice_streams.append((5, 2, [], False))
+                    voice_streams.append((5, 2, [], False, [], []))
             else:
                 sec_vs = [
                     v for v in sec.voices
@@ -528,22 +701,37 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                     and (any(n.pitches for n in v.notes) or "__" not in v.name)
                 ]
                 voice_streams = [
-                    (vi + 1, None, _collapse_voice_events(v), drums)
+                    (
+                        vi + 1, None, _collapse_voice_events(v), drums,
+                        _compute_voice_ottavas(v, auto_ottava),
+                        [],
+                    )
                     for vi, v in enumerate(sec_vs[:4])
                 ]
                 if not voice_streams:
-                    voice_streams = [(1, None, [], drums)]
+                    voice_streams = [(1, None, [], drums, [], [])]
 
-            # Determine bass clef for single-staff low part.
             single_clef = ("G", "2")
             if not is_grand and not drums:
                 all_ps = sorted(
-                    p for sn in order for v in song.sections[sn].voices
+                    p - t_semi for sn in all_sec_names
+                    for v in song.sections[sn].voices
                     if _base_role(v.name.split(".", 1)[1]) == role_label
                     for n in v.notes for p in n.pitches
                 )
                 if all_ps and all_ps[len(all_ps) // 2] < 57:
                     single_clef = ("F", "4")
+
+            active_staff_override: dict[int, int | None] = {
+                vs_i: st_n for vs_i, (_vn, st_n, _ev, _dr, _ot, _sw) in enumerate(voice_streams)
+            }
+            sw_queues: dict[int, list[tuple[float, str]]] = {
+                vs_i: sorted(sw) for vs_i, (_vn, _sn, _ev, _dr, _ot, sw) in enumerate(voice_streams)
+            }
+            ott_queues: dict[int, list[tuple[float, int]]] = {
+                vs_i: sorted(ot) for vs_i, (_vn, _sn, _ev, _dr, ot, _sw) in enumerate(voice_streams)
+            }
+            active_ott_size: dict[int, int] = {vs_i: 8 for vs_i in range(len(voice_streams))}
 
             for g_idx, (m_start, m_beats, b_num, m_sig) in enumerate(grid):
                 meas_counter += 1
@@ -552,9 +740,22 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                     m_attrs["implicit"] = "yes"
                 meas_el = ET.SubElement(part_el, "measure", m_attrs)
 
+                if g_idx == 0 and (rep_info.get("fwd") or rep_info.get("ending")):
+                    bl_l = ET.SubElement(meas_el, "barline", {"location": "left"})
+                    if rep_info.get("fwd"):
+                        ET.SubElement(bl_l, "bar-style").text = "heavy-light"
+                    if rep_info.get("ending"):
+                        ET.SubElement(bl_l, "ending", {
+                            "number": str(rep_info["ending"]),
+                            "type": "start",
+                        })
+                    if rep_info.get("fwd"):
+                        ET.SubElement(bl_l, "repeat", {"direction": "forward"})
+
                 kn = sec._key_at(max(1, b_num))
-                fifths, mode_str = _key_to_fifths(kn, KEYS, _resolve_key)
-                flat = KEYS.get(_resolve_key(kn), (0, "#"))[1] == "b"
+                w_kn = _transpose_key(kn, -t_semi) if t_semi else kn
+                fifths, mode_str = _key_to_fifths(w_kn, KEYS, _resolve_key)
+                flat = KEYS.get(_resolve_key(w_kn), (0, "#"))[1] == "b"
 
                 need_attr = (
                     meas_counter == 1
@@ -592,14 +793,22 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                             cs = ET.SubElement(attr_el, "clef")
                             ET.SubElement(cs, "sign").text = single_clef[0]
                             ET.SubElement(cs, "line").text = single_clef[1]
+                        if t_semi != 0 and not drums:
+                            oct_chg = int(t_semi / 12)
+                            rem_c = t_semi - 12 * oct_chg
+                            diat = (_SEMI_STEPS[abs(rem_c)] if rem_c >= 0
+                                    else -_SEMI_STEPS[abs(rem_c)])
+                            tr_el = ET.SubElement(attr_el, "transpose")
+                            ET.SubElement(tr_el, "diatonic").text = str(diat)
+                            ET.SubElement(tr_el, "chromatic").text = str(rem_c)
+                            if oct_chg != 0:
+                                ET.SubElement(tr_el, "octave-change").text = str(oct_chg)
 
-                # Rehearsal mark at section start (on first part).
-                if part_idx == 0 and g_idx == 0:
+                if part_idx == 0 and g_idx == 0 and not rep_info.get("ending"):
                     rd = ET.SubElement(meas_el, "direction", {"placement": "above"})
                     rdt = ET.SubElement(rd, "direction-type")
                     ET.SubElement(rdt, "rehearsal").text = sname
 
-                # Tempo mark on first part when tempo changes.
                 if part_idx == 0:
                     cur_bpm = round(bpm_at(round(m_start * _DIVS)), 2)
                     if prev_bpm is None or abs(cur_bpm - prev_bpm) > 1e-3:
@@ -614,20 +823,42 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                 m_end = m_start + m_beats
                 m_dur_int = max(1, round(m_beats * _DIVS))
 
-                for vs_i, (v_num, st_num, evs, is_dr) in enumerate(voice_streams):
+                for vs_i, (v_num, _st_init, evs, is_dr, _ot_l, _sw_l) in enumerate(voice_streams):
                     if vs_i > 0:
                         bk = ET.SubElement(meas_el, "backup")
                         ET.SubElement(bk, "duration").text = str(m_dur_int)
                     sliced = slice_events_for_measure(evs, m_start, m_end)
+                    cur_beat = m_start
+                    sw_q = sw_queues[vs_i]
+                    ot_q = ott_queues[vs_i]
                     for ev, seg_beats, is_first_s, is_last_s in sliced:
+                        while is_grand and sw_q and sw_q[0][0] <= cur_beat + 1e-6:
+                            _sb, sv_dir = sw_q.pop(0)
+                            active_staff_override[vs_i] = 1 if sv_dir == "up" else 2
+                        while ot_q and ot_q[0][0] <= cur_beat + 1e-6:
+                            _ob, ov = ot_q.pop(0)
+                            od = ET.SubElement(meas_el, "direction", {"placement": "above"})
+                            odt = ET.SubElement(od, "direction-type")
+                            if ov == 0:
+                                ET.SubElement(odt, "octave-shift", {
+                                    "type": "stop",
+                                    "size": str(active_ott_size[vs_i]),
+                                })
+                            else:
+                                sz = 15 if abs(ov) >= 2 else 8
+                                active_ott_size[vs_i] = sz
+                                ET.SubElement(odt, "octave-shift", {
+                                    "type": "down" if ov > 0 else "up",
+                                    "size": str(sz),
+                                })
+                            st_cur = active_staff_override[vs_i]
+                            if st_cur is not None:
+                                ET.SubElement(od, "staff").text = str(st_cur)
                         pieces = _decompose_beats(seg_beats)
                         for p_i, (pb, xtype, pdots, ptup) in enumerate(pieces):
                             first_atom = is_first_s and p_i == 0
                             last_atom = is_last_s and p_i == len(pieces) - 1
                             has_p = bool(ev["pitches"])
-                            # Tie logic across bar-splits, atom-splits, and explicit ev["tie"]:
-                            # Note: we do not know here if a previous measure's note had ev["tie"],
-                            # except split parts within the same event always tie, and ev["tie"] ties out.
                             t_in = has_p and (not first_atom or ev.get("_tied_in", False))
                             t_out = has_p and (not last_atom or ev["tie"])
                             if last_atom and ev["tie"]:
@@ -636,9 +867,30 @@ def to_musicxml(song: "Song", path: str | None = None, *,
                                     evs[idx_ev + 1]["_tied_in"] = True
                             emit_note_xml(
                                 meas_el, ev, pb, xtype, pdots, ptup,
-                                v_num, st_num, flat, is_dr,
-                                first_atom, last_atom, t_in, t_out,
+                                v_num, active_staff_override[vs_i], flat,
+                                is_dr, t_semi, first_atom, last_atom,
+                                t_in, t_out,
                             )
+                            cur_beat += pb
+
+                if g_idx == len(grid) - 1 and (
+                        rep_info.get("bwd_times") or rep_info.get("bwd")
+                        or rep_info.get("ending")):
+                    bl_r = ET.SubElement(meas_el, "barline", {"location": "right"})
+                    if rep_info.get("bwd_times") or rep_info.get("bwd"):
+                        ET.SubElement(bl_r, "bar-style").text = "light-heavy"
+                    if rep_info.get("ending"):
+                        ET.SubElement(bl_r, "ending", {
+                            "number": str(rep_info["ending"]),
+                            "type": str(rep_info.get("end_type", "stop")),
+                        })
+                    if rep_info.get("bwd_times"):
+                        ET.SubElement(bl_r, "repeat", {
+                            "direction": "backward",
+                            "times": str(rep_info["bwd_times"]),
+                        })
+                    elif rep_info.get("bwd"):
+                        ET.SubElement(bl_r, "repeat", {"direction": "backward"})
 
     ET.indent(root, space="  ")
     xml_body = ET.tostring(root, encoding="unicode")
@@ -716,7 +968,7 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
     or raw XML text) into a `Song`, preserving written pitch spellings,
     chords, tuplets, ties, grace notes, articulations, dynamics, fermatas,
     rolls, key changes, meter changes, and tempos."""
-    from . import CompositionError, DYN, Note, STEP
+    from . import CompositionError, DYN, Note, STEP, _transpose_key, _transpose_spelled
 
     raw_xml = _read_musicxml_source(path_or_xml)
     try:
@@ -762,6 +1014,7 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
     time0 = "4/4"
     key0 = "C"
     bpm0: float | None = None
+    p0_transpose = 0
     meter_changes: dict[int, str] = {}
     key_changes: dict[int, str] = {}
     tempo_changes: list[tuple[int, float]] = []
@@ -773,6 +1026,13 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
             bar_num += 1
         attr = meas.find("./attributes")
         if attr is not None:
+            tr_el = attr.find("transpose")
+            if tr_el is not None:
+                c_txt = tr_el.findtext("chromatic")
+                o_txt = tr_el.findtext("octave-change")
+                p0_transpose = (int(c_txt) if c_txt else 0) + 12 * (
+                    int(o_txt) if o_txt else 0
+                )
             dv = attr.find("divisions")
             if dv is not None and dv.text:
                 divs0 = max(1, int(float(dv.text)))
@@ -783,6 +1043,8 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                 fifths = max(-7, min(7, int(f_el.text))) if f_el is not None and f_el.text else 0
                 minor = (m_el.text.strip().lower() == "minor") if m_el is not None and m_el.text else False
                 kn = (_FIFTHS_MINOR if minor else _FIFTHS_MAJOR)[fifths]
+                if p0_transpose:
+                    kn = _transpose_key(kn, p0_transpose)
                 if m_idx == 0 or bar_num <= 1:
                     key0 = kn
                 else:
@@ -835,16 +1097,16 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
 
         divs = 1
         staves_count = 1
+        part_transpose = 0
         first_attr = part_el.find("./measure/attributes")
         if first_attr is not None:
             st_el = first_attr.find("staves")
             if st_el is not None and st_el.text:
                 staves_count = max(1, int(st_el.text))
 
-        # Map (staff_num, xml_voice_str) -> list of event records:
-        # (onset_beat, beats, pitches, spell, vel, gate, tie_out, grace, roll, hold, marks, dyn, hairpin)
         streams: dict[tuple[int, str], list[dict[str, Any]]] = {}
         pedals: list[tuple[float, str]] = []
+        ottavas_in: list[tuple[float, int]] = []
         m_offset = 0.0
         cur_vel = 58
         cur_bpb = sec.bpb
@@ -866,6 +1128,13 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                     st_el = child.find("staves")
                     if st_el is not None and st_el.text:
                         staves_count = max(1, int(st_el.text))
+                    tr_el = child.find("transpose")
+                    if tr_el is not None:
+                        c_txt = tr_el.findtext("chromatic")
+                        o_txt = tr_el.findtext("octave-change")
+                        part_transpose = (int(c_txt) if c_txt else 0) + 12 * (
+                            int(o_txt) if o_txt else 0
+                        )
                     tm_el = child.find("time")
                     if tm_el is not None:
                         be = tm_el.find("beats")
@@ -902,6 +1171,17 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                             pedals.append((m_offset + pos, "ped"))
                         elif pt == "stop":
                             pedals.append((m_offset + pos, "lift"))
+                    os_el = child.find(".//octave-shift")
+                    if os_el is not None:
+                        ost = os_el.attrib.get("type", "")
+                        osz = int(os_el.attrib.get("size", "8"))
+                        mag_o = 2 if osz >= 15 else 1
+                        if ost == "down":
+                            ottavas_in.append((m_offset + pos, mag_o))
+                        elif ost == "up":
+                            ottavas_in.append((m_offset + pos, -mag_o))
+                        elif ost == "stop":
+                            ottavas_in.append((m_offset + pos, 0))
                 elif tag == "note":
                     is_grace = child.find("grace") is not None
                     is_chord = child.find("chord") is not None
@@ -924,6 +1204,7 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
 
                     pitch_val: int | None = None
                     sp_tuple: tuple[str, int, int] | None = None
+                    cent_val = 0.0
                     if not is_rest:
                         p_el = child.find("pitch")
                         if p_el is not None:
@@ -932,10 +1213,15 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                             oct_el = p_el.find("octave")
                             lt = (step_el.text.strip().lower()
                                   if step_el is not None and step_el.text else "c")
-                            alt = int(round(float(alt_el.text))) if alt_el is not None and alt_el.text else 0
+                            alt_f = float(alt_el.text) if alt_el is not None and alt_el.text else 0.0
+                            alt = int(round(alt_f))
+                            cent_val = round((alt_f - alt) * 100.0, 2)
                             octv = int(oct_el.text) if oct_el is not None and oct_el.text else 4
-                            pitch_val = 12 * (octv + 1) + STEP[lt] + alt
-                            sp_tuple = (lt, alt, octv)
+                            w_pitch = 12 * (octv + 1) + STEP[lt] + alt
+                            w_sp = (lt, alt, octv)
+                            pitch_val, sp_tuple = _transpose_spelled(
+                                w_pitch, w_sp, part_transpose
+                            )
                         else:
                             pitch_val = 38 if is_drums else 60
 
@@ -943,8 +1229,16 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                         last_note_rec["pitches"].append(pitch_val)
                         if sp_tuple is not None and last_note_rec["spell"] is not None:
                             last_note_rec["spell"].append(sp_tuple)
+                        else:
+                            last_note_rec["spell"] = None
+                        last_note_rec["cents"].append(cent_val)
                         continue
 
+                    tie_in_xml = any(
+                        t.attrib.get("type") == "stop" for t in child.findall("tie")
+                    ) or any(
+                        t.attrib.get("type") == "stop" for t in child.findall(".//tied")
+                    )
                     tie_out = any(
                         t.attrib.get("type") == "start" for t in child.findall("tie")
                     ) or any(
@@ -970,14 +1264,29 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                     if tie_out:
                         marks += "~"
 
+                    lyr_el = child.find("lyric")
+                    lyr_item: tuple[str, str] | None = None
+                    if lyr_el is not None:
+                        l_txt = lyr_el.findtext("text")
+                        l_syl = lyr_el.findtext("syllabic") or "single"
+                        if l_txt is not None:
+                            lyr_item = (
+                                l_txt.strip(),
+                                l_syl.strip()
+                                if l_syl.strip() in ("single", "begin", "middle", "end")
+                                else "single",
+                            )
+
                     onset = m_offset + (last_onset if is_chord else pos)
                     rec: dict[str, Any] = {
                         "at": onset,
                         "beats": beats,
                         "pitches": [] if is_rest or pitch_val is None else [pitch_val],
                         "spell": [sp_tuple] if sp_tuple is not None else None,
+                        "cents": [] if is_rest or pitch_val is None else [cent_val],
                         "vel": 0 if is_rest else (cur_vel + (12 if ">" in marks else 0)),
                         "gate": gate,
+                        "tie_in": tie_in_xml,
                         "tie": tie_out,
                         "grace": is_grace,
                         "roll": roll,
@@ -985,6 +1294,7 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                         "marks": marks,
                         "dyn": pending_dyn,
                         "hairpin": pending_hair,
+                        "lyric": lyr_item,
                     }
                     pending_dyn = None
                     pending_hair = None
@@ -998,7 +1308,6 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
             m_offset += meas_max if meas_max > 1e-6 else cur_bpb
             max_beat = max(max_beat, m_offset)
 
-        # Materialize scoremill Voices from (staff, voice) streams.
         staff_counts: dict[int, int] = {}
         for (st_num, v_str), recs in sorted(streams.items()):
             if not any(r["pitches"] for r in recs) and len(streams) > 1:
@@ -1017,13 +1326,35 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
             used_names.add(vname)
 
             v_obj = (sec.drums(vname) if is_drums
-                     else sec.voice(vname, program=prog, channel=ch))
+                     else sec.voice(vname, program=prog, channel=ch,
+                                    transpose=part_transpose))
+            has_rec_lyrics = any(r.get("lyric") is not None for r in recs)
             cursor_b = 0.0
             for r in recs:
+                r_ps = r["pitches"]
+                r_sp = r["spell"]
+                r_cs = r["cents"]
+                ord_k = sorted(
+                    range(len(r_ps)),
+                    key=lambda ki: (
+                        r_ps[ki],
+                        r_cs[ki] if ki < len(r_cs) else 0.0,
+                    ),
+                )
+                ps = [r_ps[ki] for ki in ord_k]
+                sp_sorted = (
+                    [r_sp[ki] for ki in ord_k]
+                    if (r_sp and len(r_sp) == len(r_ps))
+                    else None
+                )
+                cs_sorted = [r_cs[ki] if ki < len(r_cs) else 0.0 for ki in ord_k]
+                cents_arg = (
+                    cs_sorted if any(abs(cv) > 1e-4 for cv in cs_sorted) else None
+                )
                 if r["grace"]:
                     v_obj.notes.append(Note(
-                        r["pitches"], 0.0, max(20, r["vel"] - 8),
-                        grace=True, spell=r["spell"],
+                        ps, 0.0, max(20, r["vel"] - 8),
+                        grace=True, spell=sp_sorted, cents=cents_arg,
                     ))
                     continue
                 if r["at"] > cursor_b + 1e-6:
@@ -1034,22 +1365,28 @@ def from_musicxml(cls: type["Song"], path_or_xml: str,
                     v_obj.dyn_marks[n_idx] = r["dyn"]
                 if r["hairpin"]:
                     v_obj.hairpins[n_idx] = r["hairpin"]
-                ps = sorted(r["pitches"])
-                sp_sorted: list[tuple[str, int, int]] | None = None
-                if r["spell"] and len(r["spell"]) == len(r["pitches"]):
-                    sp_sorted = [
-                        sp_i for _p, sp_i in sorted(zip(r["pitches"], r["spell"]))
-                    ]
+                if has_rec_lyrics and ps and not r.get("tie_in"):
+                    if r["lyric"] is not None:
+                        v_obj.lyric_syllables.append(r["lyric"])
+                    else:
+                        v_obj.lyric_syllables.append(("_", "skip"))
                 v_obj.notes.append(Note(
                     ps, r["beats"], min(127, r["vel"]),
                     gate=r["gate"], tie=r["tie"], roll=r["roll"],
                     hold=r["hold"], marks=r["marks"], spell=sp_sorted,
+                    cents=cents_arg,
                 ))
                 cursor_b += r["beats"]
+            while (v_obj.lyric_syllables
+                   and v_obj.lyric_syllables[-1] == ("_", "skip")):
+                v_obj.lyric_syllables.pop()
             voice_end_beats[v_obj.name] = v_obj.total_beats()
             if pedals:
                 v_obj.pedal_marks.extend(pedals)
                 pedals = []
+            if ottavas_in:
+                v_obj.ottavas.extend(ottavas_in)
+                ottavas_in = []
 
     if not sec.voices:
         v_empty = sec.voice("rh")

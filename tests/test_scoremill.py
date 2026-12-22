@@ -3086,10 +3086,333 @@ def test_mcp_musicxml_functional_harmony_and_package_cleanliness():
             assert "jukebox.py" not in names and "mcp_server.py" not in names
             assert "scoremill.py" not in names
             assert {"scoremill/__init__.py", "scoremill/jukebox.py",
-                    "scoremill/mcp_server.py", "scoremill/py.typed"} <= names
+                    "scoremill/mcp_server.py", "scoremill/py.typed",
+                    "scoremill/_decompile.py", "scoremill/_synth.py"} <= names
         finally:
             os.chdir(old_cwd)
             shutil.rmtree(wd, ignore_errors=True)
+
+
+def test_decompile_to_notation_and_script_roundtrip():
+    import shutil
+    import tempfile
+    s = Song(tempo=108, time="4/4", key="Dm", humanize=0, expressive=False,
+             title="Roundtrip", composer="Tester")
+    a = s.section("A")
+    a.time_change(2, "3/4")
+    a.key_change(2, "F")
+    a.voice("rh", vel=60).bars(
+        "!mf slur d5q. e5e f5q%m a4q endslur // f4h e4h |"
+        " M:3/4 K:F !f {c6 b5 a5}q g5h^ // c5h. |"
+    )
+    a.voice("lh", vel=44).bars("d2h a2h | f2h. |")
+    a.pedal("bar", depth=64)
+    s.arrange("A")
+
+    nota = s.to_notation()
+    assert "A" in nota and "//" in nota["A"]["rh"]
+    assert "M:3/4" in nota["A"]["rh"] and "K:F" in nota["A"]["rh"]
+
+    scr = s.to_script()
+    ns = {}
+    exec(scr, ns)
+    rebuilt = ns["s"]
+    assert rebuilt.events() == s.events()
+
+    d = tempfile.mkdtemp()
+    try:
+        mid_p = s.save(os.path.join(d, "rt.mid"))
+        from_m = Song.from_midi(mid_p, split_sections=True, split_bars=True)
+        m_nota = from_m.to_notation()
+        assert "A" in m_nota and m_nota["A"]["rh"].endswith("|")
+
+        xml_p = os.path.join(d, "rt.musicxml")
+        s.to_musicxml(xml_p)
+        from_x = Song.from_musicxml(xml_p)
+        x_nota = from_x.to_notation()
+        re_s = Song(tempo=108, time="4/4", key="Dm", expressive=False)
+        re_sec = re_s.section("X")
+        for r_name, r_bars in x_nota["MusicXML"].items():
+            re_sec.voice(r_name).bars(r_bars)
+        re_s.arrange("X")
+        assert abs(re_s.sections["X"].length_beats() - 7.0) < 1e-6
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_wav_synthesizer_and_audio_report():
+    import math
+    import shutil
+    import tempfile
+    import wave
+    from scoremill import _synth
+
+    s = Song(tempo=120, key="C")
+    a = s.section("A")
+    a.voice("rh", vel=32).bars("!pp c4q e4q g4q c5q | cresc d5h e5h | !fff [c5 e5 g5 c6]w |")
+    a.voice("lh", vel=30).bars("!pp c2w | g1w | !fff [c1 c2]w |")
+    a.drums("kit", vel=70).bars("bdq snq hhq hoq | bdq snq crh | bdw |")
+    a.pedal("bar", depth=64)
+    s.arrange("A")
+
+    rep = s.audio_report(sample_rate=22050)
+    assert rep["clipping_samples"] == 0
+    assert rep["dynamic_range_db"] > 6.0, rep
+    assert rep["notes_synthesized"] >= 16
+    assert rep["spectral_centroid_hz"] > 100.0
+
+    d = tempfile.mkdtemp()
+    try:
+        wav_p = os.path.join(d, "piece.wav")
+        s.to_wav(wav_p, sample_rate=22050)
+        with wave.open(wav_p, "rb") as wf:
+            assert wf.getnchannels() == 2
+            assert wf.getsampwidth() == 2
+            assert wf.getframerate() == 22050
+            assert wf.getnframes() > 22050 * 5
+
+        # Also exercise the pure-stdlib fallback when numpy is absent.
+        orig_np = sys.modules.get("numpy", "<absent>")
+        sys.modules["numpy"] = None
+        try:
+            pcm_fb, sr_fb, rep_fb = _synth.synthesize_pcm(s, sample_rate=11025)
+            assert sr_fb == 11025 and len(pcm_fb) > 11025 * 2
+            assert rep_fb["clipping_samples"] == 0
+        finally:
+            if orig_np == "<absent>":
+                sys.modules.pop("numpy", None)
+            else:
+                sys.modules["numpy"] = orig_np
+
+        # Verify microtonal frequency accuracy: A4 (440 Hz) vs A4+50c (~452.89 Hz).
+        for cents_s, target_hz in (("", 440.0), ("+50c", 440.0 * (2.0 ** (0.5 / 12.0)))):
+            st = Song(tempo=60, key="C", expressive=False)
+            st.section("T").voice("v", program=73).bars(f"a4{cents_s}w |")
+            st.arrange("T")
+            pcm, sr, _m = _synth.synthesize_pcm(st, sample_rate=22050, normalize=True)
+            # Measure DFT power around 440 Hz vs 452.89 Hz on left channel [0.2s..1.2s].
+            s0, s1 = int(0.2 * sr), int(1.2 * sr)
+            samples = [pcm[2 * k] / 32768.0 for k in range(s0, s1)]
+
+            def dft_mag(f_hz):
+                re_v = sum(x * math.cos(2.0 * math.pi * f_hz * idx / sr)
+                           for idx, x in enumerate(samples))
+                im_v = sum(x * math.sin(2.0 * math.pi * f_hz * idx / sr)
+                           for idx, x in enumerate(samples))
+                return math.hypot(re_v, im_v)
+
+            other_hz = 440.0 if cents_s else 440.0 * (2.0 ** (0.5 / 12.0))
+            assert dft_mag(target_hz) > 5.0 * dft_mag(other_hz)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_microtonal_cents_and_automatic_mpe():
+    from scoremill import double, invert, rebar, retro, shift, stretch, transpose
+
+    assert shift("e4-14cq", 1) == "f4-14cq"
+    assert invert("e4-14cq", axis="e4") == "e4+14cq"
+    assert transpose("e4-14cq", 2, key="C") == "f#4-14cq"
+    assert double("e4-14cq", 7) == "[e4-14c e5-14c]q"
+    assert retro("c4q e4-14ce g4+2ce") == "g4+2ce e4-14ce c4q"
+    assert stretch("e4-14cq", 2) == "e4-14ch"
+    assert rebar("c4q e4-14cq g4+2ch", 4) == "c4q e4-14cq g4+2ch |"
+
+    # Out-of-bounds cent offsets and microtonal rests raise clear errors.
+    for bad in ("c4+250cw |", "r+50cw |"):
+        try:
+            Song().section("B").voice("v").bars(bad)
+            raise AssertionError(f"expected error for {bad}")
+        except CompositionError:
+            pass
+
+    # Polyphonic just-intonation chord + quarter-tone unison dyad over unbent LH on channel 0.
+    s = Song(tempo=120, key="C", expressive=False)
+    sec = s.section("MPE")
+    sec.voice("rh", channel=0).bars("[c4 e4-14c g4+2c]h [c4 c4+50c]h |")
+    sec.voice("lh", channel=0).bars("c2w |")
+    s.arrange("MPE")
+    evs = s.events()
+
+    # Channel 0 stays unbent (no pitch bend emitted on channel 0!), while bent chord tones use spare MPE channels.
+    ch0_bends = [a for (_t, k, ch, a, _b) in evs if k == "bend" and ch == 0]
+    mpe_bends = [(ch, a) for (_t, k, ch, a, _b) in evs if k == "bend" and ch != 0]
+    assert ch0_bends == [], ch0_bends
+    assert len(mpe_bends) == 3, mpe_bends
+    # In bar beat 3 ([c4 c4+50c]h), two distinct channels strike MIDI 60 simultaneously.
+    beat3_ons = [(ch, p) for (tk, k, ch, p, _v) in evs if k == "on" and tk == 960 and p == 60]
+    assert len(beat3_ons) == 2 and beat3_ons[0][0] != beat3_ons[1][0], beat3_ons
+
+    # MusicXML fractional <alter> round-trip and LilyPond quarter-tone / cent markup.
+    xml = s.to_musicxml()
+    assert "<alter>-0.14</alter>" in xml and "<alter>0.5</alter>" in xml
+    back = Song.from_musicxml(xml)
+    rh_back = next(v for v in back.sections["MusicXML"].voices if "rh" in v.name)
+    assert rh_back.notes[0].cents == [0.0, -14.0, 2.0]
+    assert rh_back.notes[1].cents == [0.0, 50.0]
+    ly = s.to_lilypond()
+    assert "cqs'" in ly and "-14c/+2c" in ly, ly
+
+
+def test_orchestral_vocal_and_engraving_mechanics():
+    # Transposing instruments, StaffGroup/ChoirStaff, ottava, repeat+endings, lyrics.
+    s = Song(tempo=120, key="C", title="Symphonic", composer="Agent")
+    a = s.section("A")
+    a.voice("flute", program=73, channel=0).bars("8va c6q d6q e6q loco g5q |")
+    a.voice("clarinet", program=71, channel=1, transpose=-2).bars("c4q d4q e4q f4q |")
+    a.voice("horn", program=60, channel=2, transpose=-7).bars("g3h c4h |")
+    a.voice("soprano", program=52, channel=3).bars(
+        "g4q a4q slur b4q c5q endslur |"
+    ).lyrics("Ky - ri - e _")
+    e1 = s.section("E1")
+    e1.voice("flute", program=73, channel=0).bars("g5w |")
+    e1.voice("clarinet", program=71, channel=1, transpose=-2).bars("g4w |")
+    e1.voice("horn", program=60, channel=2, transpose=-7).bars("d4w |")
+    e1.voice("soprano", program=52, channel=3).bars("d5w |").lyrics("e -")
+    e2 = s.section("E2")
+    e2.voice("flute", program=73, channel=0).bars("c6w |")
+    e2.voice("clarinet", program=71, channel=1, transpose=-2).bars("c5w |")
+    e2.voice("horn", program=60, channel=2, transpose=-7).bars("c4w |")
+    e2.voice("soprano", program=52, channel=3).bars("c5w |").lyrics("lei-son")
+    a.repeat(2, endings=["E1", "E2"])
+    s.staff_group("Woodwinds", ["flute", "clarinet"], bracket="bracket")
+    s.staff_group("Voices", ["soprano"], bracket="choir")
+    s.arrange("A")
+
+    # Expanded playback: A (4b) + E1 (4b) + A (4b) + E2 (4b) = 16 beats = 8.0s at 120 bpm.
+    assert s.report()["duration_s"] == 8.0
+
+    ly = s.to_lilypond()
+    assert "\\new StaffGroup" in ly and "\\new ChoirStaff" in ly
+    assert "\\transposition bf " in ly and "\\key d \\major" in ly
+    assert "\\transposition f " in ly and "\\key g \\major" in ly
+    assert "\\ottava #1" in ly and "\\ottava #0" in ly
+    assert "\\repeat volta 2" in ly and "\\alternative" in ly
+    assert "\\addlyrics { Ky -- ri -- e _ e -- lei -- son }" in ly, ly
+
+    xml = s.to_musicxml()
+    assert "<part-group" in xml
+    assert "<chromatic>-2</chromatic>" in xml and "<diatonic>-1</diatonic>" in xml
+    assert "<chromatic>-7</chromatic>" in xml and "<diatonic>-4</diatonic>" in xml
+    assert '<octave-shift type="down" size="8"' in xml
+    assert '<repeat direction="forward"' in xml and '<ending number="1" type="start"' in xml
+    assert "<syllabic>begin</syllabic>" in xml and "<text>Ky</text>" in xml
+
+    # MusicXML import recovers concert pitch, written_transpose, ottavas, and lyrics.
+    # Test single-section MusicXML round-trip for transposing + lyrics:
+    sub = Song(tempo=100, key="F")
+    sc = sub.section("S")
+    sc.voice("clar", program=71, channel=1, transpose=-2).bars("f4q g4q a4q c5q |")
+    sc.voice("sop", program=52, channel=2).bars("slur f4q a4q endslur c5q d5q |").lyrics("Ky - _ ri - e")
+    sub.arrange("S")
+    sub_back = Song.from_musicxml(sub.to_musicxml())
+    clar_b = next(v for v in sub_back.sections["MusicXML"].voices if "clar" in v.name)
+    sop_b = next(v for v in sub_back.sections["MusicXML"].voices if "sop" in v.name)
+    assert clar_b.written_transpose == -2
+    assert [n.pitches[0] for n in clar_b.notes if n.pitches] == [65, 67, 69, 72]
+    assert sop_b._lyrics_text() == "Ky - _ ri - e"
+
+    # Cross-staff switching & auto_ottava on PianoStaff.
+    pno = Song(tempo=100, key="C")
+    psec = pno.section("P")
+    psec.voice("rh").bars("c6q d6q staff:down g3q staff:up e6q |")
+    psec.voice("lh").bars("c2h c3h |")
+    pno.arrange("P")
+    ly_p = pno.to_lilypond(auto_ottava=True)
+    assert '\\change Staff = "lh"' in ly_p and "\\ottava #1" in ly_p
+    xml_p = pno.to_musicxml(auto_ottava=True)
+    assert "<staff>2</staff>" in xml_p and "<octave-shift" in xml_p
+
+
+def test_mcp_and_cli_v1_tools():
+    import io
+    import json
+    import shutil
+    import tempfile
+    import scoremill
+    import mcp_server
+
+    def call(tool, *args, **kwargs):
+        return getattr(tool, "fn", tool)(*args, **kwargs)
+
+    spec = {
+        "title": "MCP v1", "tempo": 120, "key": "C",
+        "staff_groups": [{"name": "Winds", "roles": ["flute", "clar"], "bracket": "bracket"}],
+        "sections": [
+            {
+                "name": "A",
+                "repeat": {"times": 2, "endings": ["E1", "E2"]},
+                "voices": [
+                    {"name": "flute", "program": 73, "channel": 0, "bars": "8va c6h loco g5h |"},
+                    {"name": "clar", "program": 71, "channel": 1, "transpose": -2, "bars": "c4h e4h |"},
+                    {"name": "sop", "program": 52, "channel": 2, "bars": "e4q f4q g4h |", "lyrics": "Sing a song"},
+                ],
+            },
+            {
+                "name": "E1",
+                "voices": [
+                    {"name": "flute", "program": 73, "channel": 0, "bars": "d5w |"},
+                    {"name": "clar", "program": 71, "channel": 1, "transpose": -2, "bars": "b3w |"},
+                    {"name": "sop", "program": 52, "channel": 2, "bars": "d4w |", "lyrics": "now"},
+                ],
+            },
+            {
+                "name": "E2",
+                "voices": [
+                    {"name": "flute", "program": 73, "channel": 0, "bars": "c6w |"},
+                    {"name": "clar", "program": 71, "channel": 1, "transpose": -2, "bars": "c4w |"},
+                    {"name": "sop", "program": 52, "channel": 2, "bars": "c5w |", "lyrics": "done"},
+                ],
+            },
+        ],
+        "arrange": "A",
+    }
+
+    nt = call(mcp_server.to_notation, spec)
+    assert "error" not in nt and "8va" in nt["notation"]["A"]["flute"]
+    ac = call(mcp_server.audio_check, spec)
+    assert "error" not in ac and ac["clipping_samples"] == 0 and ac["duration_s"] >= 8.0
+
+    d = tempfile.mkdtemp()
+    try:
+        scr_p = os.path.join(d, "gen.py")
+        sc = call(mcp_server.to_script, spec, path=scr_p)
+        assert "error" not in sc and os.path.exists(scr_p)
+        wav_p = os.path.join(d, "gen.wav")
+        rw = call(mcp_server.render_wav, spec, path=wav_p, sample_rate=11025)
+        assert "error" not in rw and os.path.exists(wav_p)
+
+        mid_p = os.path.join(d, "gen.mid")
+        call(mcp_server.save_midi, spec, mid_p)
+        dm = call(mcp_server.decompile_midi, mid_p, as_script=True)
+        assert "error" not in dm and "notation" in dm and "script" in dm
+
+        mxl_p = os.path.join(d, "gen.mxl")
+        call(mcp_server.musicxml, spec, path=mxl_p)
+        dx = call(mcp_server.decompile_musicxml, mxl_p, as_script=True)
+        assert "error" not in dx and "notation" in dx and "script" in dx
+
+        # CLI flags: --decompile, --audio-report, --wav
+        buf = io.StringIO()
+        old_out = sys.stdout
+        try:
+            sys.stdout = buf
+            scoremill.main(["--audio-report", mid_p])
+        finally:
+            sys.stdout = old_out
+        cli_ar = json.loads(buf.getvalue())
+        assert cli_ar["clipping_samples"] == 0
+
+        buf2 = io.StringIO()
+        try:
+            sys.stdout = buf2
+            scoremill.main(["--decompile", mxl_p])
+        finally:
+            sys.stdout = old_out
+        cli_dec = json.loads(buf2.getvalue())
+        assert "MusicXML" in cli_dec
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

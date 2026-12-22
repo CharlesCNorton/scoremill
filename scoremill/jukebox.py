@@ -35,9 +35,12 @@ script with the host Python; a script writes its .mid next to itself,
 so one script may contribute several tracks. Requires mido, and
 python-rtmidi for real output ports.
 """
+from __future__ import annotations
+
 import glob
 import hashlib
 import hmac
+from typing import Any
 import ipaddress
 import json
 import os
@@ -185,7 +188,7 @@ class NetworkOutput:
         self.addr = (host, port)
         self.token = token
         self.port_name = f"{host}:{port} (network forwarder)"
-        self.sock = None
+        self.sock: socket.socket | None = None
         self.reconnect()
 
     @property
@@ -195,12 +198,15 @@ class NetworkOutput:
     def _open(self):
         """Whether the forwarder still holds the connection. It never
         sends, so a readable socket means it closed or reset."""
+        sock = self.sock
+        if sock is None:
+            return False
         try:
-            self.sock.setblocking(False)
+            sock.setblocking(False)
             try:
-                return self.sock.recv(1, socket.MSG_PEEK) != b""
+                return sock.recv(1, socket.MSG_PEEK) != b""
             finally:
-                self.sock.settimeout(5)
+                sock.settimeout(5)
         except BlockingIOError:
             return True
         except OSError:
@@ -1341,11 +1347,11 @@ def main(argv=None):
 
     if mode in ("track", "all"):
         done = threading.Event()
-        order = ([track_n - 1] if mode == "track"
+        order = ([(track_n or 1) - 1] if mode == "track"
                  else list(range(len(tracks))))
-        state = {"k": 0, "failed": False}
+        state: dict[str, Any] = {"k": 0, "failed": False}
 
-        def start(title, path, offset=0.0):
+        def start(title: str, path: str, offset: float = 0.0) -> None:
             print(f"> {title}")
             try:
                 player.play(path, title, start_s=offset)
@@ -1354,10 +1360,11 @@ def main(argv=None):
                 state["failed"] = True
                 done.set()
 
-        def advance():
+        def advance() -> None:
             state["k"] += 1
             if state["k"] < len(order):
-                start(*tracks[order[state["k"]]])
+                ti, pi = tracks[order[state["k"]]]
+                start(ti, pi)
             else:
                 done.set()
 
@@ -1383,7 +1390,8 @@ def main(argv=None):
             print(f"track out of range (1-{len(tracks)})", file=sys.stderr)
             return 2
         print(f"port: {player.port_name}")
-        start(*tracks[order[0]], offset=start_s)
+        t0_title, t0_path = tracks[order[0]]
+        start(t0_title, t0_path, offset=start_s)
         try:
             while not done.wait(0.2):
                 pass

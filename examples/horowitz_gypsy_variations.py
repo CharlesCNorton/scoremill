@@ -100,29 +100,41 @@ def dyn(items, marks):
     return items
 
 
-s = Song(tempo=88, time="2/4", key="Am", humanize=1, expressive=True)
+s = Song(tempo=88, time="2/4", key="Am", humanize=1, expressive=True,
+         title="Variations on a Gypsy Dance", composer="after Horowitz")
 
-# ── INTRO: the Andalusian cadence, strummed ──
+# ── INTRO: 7-bar Andalusian cadence and Phrygian vamp ──
 intro = s.section("INTRO")
 intro.voice("rh").bars(
     "!f [e4 a4 c5 e5]q& [e4 a4 c5 e5]e& [e4 a4 c5 e5]e& |"
     " [d4 g4 b4 d5]q& [d4 g4 b4 d5]e& [d4 g4 b4 d5]e& |"
     " [c4 f4 a4 c5]q& [c4 f4 a4 c5]e& [c4 f4 a4 c5]e& |"
-    " [b3 e4 g#4 b4 e5]h& | rh | rh |")
+    " [b3 e4 g#4 b4 e5]h& | rh | !pp re [g#3 b3]e' re [a3 c4]e' |"
+    " re [g#3 b3]e' rq |")
 intro.voice("lh").bars(
     "!f [a1 a2]q [a1 a2]q | [g1 g2]q [g1 g2]q | [f1 f2]q [f1 f2]q |"
-    " [e1 e2]h | !p e2e. e2s e2e e2e | e2e. e2s e2e b1e |")
-intro.pedal(1)
+    " [e1 e2]h | !p e2e. b2s e2e b1e | e2e. b2s f2e c2e |"
+    " e2e. b2s e2e b1e |")
+intro.pedal(1, depth=72)
 s.tempo_change("INTRO", 1, 80)
 s.tempo_change("INTRO", 4, 46)
 s.tempo_change("INTRO", 5, 88)
 
 # ── THEME ──
 th = s.section("THEME")
-th.voice("rh").bars(join(dyn(THEME, {0: "!mp", 8: "cresc", 11: "!mf",
-                                     12: "dim", 15: "!p"})))
+th_bars = list(THEME)
+th_bars[0] = "slur " + th_bars[0]
+th_bars[3] = "g#5e f5e e5q%m endslur"
+th_bars[4] = "slur " + th_bars[4]
+th_bars[7] = th_bars[7] + " endslur"
+th_bars[8] = "slur " + th_bars[8]
+th_bars[11] = th_bars[11] + " endslur"
+th_bars[12] = "slur " + th_bars[12]
+th_bars[15] = "e5q%t endslur rq"
+th.voice("rh").bars(join(dyn(th_bars, {0: "!mp", 8: "cresc", 11: "!mf",
+                                       12: "dim", 15: "!p"})))
 th.voice("lh").bars("!p " + join([habanera(h) for h in HARM]))
-th.pedal("bar")
+th.pedal("half", depth=64)
 th.rubato(0.03, phrase=2)
 
 # ── I: parallel sixths ──
@@ -158,41 +170,46 @@ v2.voice("tenor").bars(join(dyn([voiced(t, lambda x: [x - 24, x - 12])
                                  15: "!mf"})))
 v2.voice("bass").bars("!mp " + join([habanera(h, chord=False)
                                      for h in HARM]))
-v2.pedal("half")
+v2.pedal("half", depth=64)
 s.tempo_change("VAR2", 1, 92)
 
-# ── III: Adagio nocturne in E major ──
+# ── III: Adagio nocturne in E major (18-bar asymmetrical expansion) ──
 v3 = s.section("VAR3", key="E")
-NOCT = ["en5e. f#5s en5e d#5e", "c#5e. bn4s c#5e d#5e",
-        "en5e. f#5s g#5e an5e", "g#5e f#5e +f#5 en5q",
-        "an5e. g#5s an5e bn5e", "c#6e. bn5s an5e g#5e",
-        "f#5e. en5s f#5e an5e", "g#5q en5q",
-        "en5e an5e c#6e en6e", "f#6e. en6s d#6e c#6e",
-        "bn5e. c#6s d#6e bn5e", "c#6q g#5q",
-        "an5e. g#5s f#5e an5e", "g#5e. f#5s en5e d#5e",
-        "c#6e. bn5s an5e f#5e", "en5h"]
+NOCT = ["slur en5e. f#5s en5e d#5e", "c#5e. bn4s c#5e d#5e",
+        "en5e. f#5s g#5e an5e", "g#5e f#5e +f#5 en5q endslur",
+        "slur an5e. g#5s an5e bn5e", "c#6e. bn5s an5e g#5e",
+        "f#5e. en5s f#5e an5e", "g#5q%t en5q endslur",
+        "slur en5e an5e c#6e en6e", "f#6e. en6s d#6e c#6e",
+        "bn5e. c#6s d#6e bn5e", "c#6q g#5q endslur",
+        "slur an5e. g#5s f#5e an5e", "g#5e. f#5s en5e d#5e",
+        "c#6e. bn5s an5e f#5e", "g#5q en5q endslur",
+        "en5h~ // cn5q bn4q", "en5h^ // g#4h"]
 v3.voice("rh").bars(join(dyn(NOCT, {0: "!p", 8: "cresc", 9: "!mf",
-                                    12: "dim", 15: "!pp"})))
+                                    12: "dim", 16: "!pp"})))
 ARP = {"E": ["en2", "bn2", "en3", "g#3"], "C#m7": ["c#2", "g#2", "bn2", "en3"],
        "B7": ["bn1", "f#2", "an2", "d#3"], "A": ["an1", "en2", "an2", "c#3"],
        "F#m7": ["f#1", "c#2", "en2", "an2"], "B": ["bn1", "f#2", "bn2", "d#3"],
        "C#m": ["c#2", "g#2", "c#3", "en3"], "A6": ["an1", "en2", "f#2", "c#3"],
        "B13": ["bn1", "an2", "d#3", "g#3"], "B9": ["bn1", "f#2", "an2", "c#3"]}
 NOCT_H = ["E", "C#m7", "B7", "E", "A", "F#m7", "B7", "E",
-          "A", "F#m7", "B", "C#m", "A6", "B13", "B9", "E"]
+          "A", "F#m7", "B", "C#m", "A6", "B13", "B9", "C#m7", "A6", "E"]
 
 
-def sextuplets(h):
+def sextuplets(h, idx_b):
     t = ARP[h]
-    beat = f"{{{t[0]} {t[1]} {t[2]} {t[3]} {t[2]} {t[1]}}}q"
+    if idx_b % 2 == 1:
+        beat = f"{{{t[0]} {t[2]} {t[1]} {t[3]} {t[2]} {t[1]}}}q"
+    else:
+        beat = f"{{{t[0]} {t[1]} {t[2]} {t[3]} {t[2]} {t[1]}}}q"
     return beat + " " + beat
 
 
-v3.voice("lh").bars("!pp " + join([sextuplets(h) for h in NOCT_H]))
-v3.pedal("bar")
+v3.voice("lh").bars("!pp " + join([sextuplets(h, i)
+                                   for i, h in enumerate(NOCT_H)]))
+v3.pedal("half", depth=72)
 v3.rubato(0.06, phrase=2, shape="cradle")
 s.tempo_change("VAR3", 1, 58)
-s.ritardando("VAR3", 15, 17, 42)
+s.ritardando("VAR3", 16, 18, 42)
 
 # ── IV: double thirds ──
 v4 = s.section("VAR4")

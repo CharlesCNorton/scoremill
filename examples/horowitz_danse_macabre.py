@@ -94,8 +94,9 @@ H1 = ["Gm", "Gm", "Gm", "D7", "Cm", "Cm", "D7", "D7",
 CHATTER = ["d5e eb5e d5e c#5e d5e a4e", "d5e eb5e d5e c#5e d5e bb4e",
            "d5e eb5e d5e c#5e d5e c5e", "d5e f#5e eb5e d5e c5e bb4e",
            "a4e bb4e a4e g#4e a4e f#4e", "a4e c5e bb4e a4e g4e f#4e",
-           "g4e a4e bb4e c5e d5e eb5e", "f#5e g5e a5e c6e d6q"]
-HC = ["D", "D", "D", "D7", "D7", "D7", "Cm6", "D7"]
+           "g4e a4e bb4e c5e d5e eb5e", "en5e f#5e g5e a5e bb5e c6e",
+           "c#6e d6e c6e bb5e a5e g5e", "f#5e g5e a5e c6e d6q%m"]
+HC = ["D", "D", "D", "D7", "D7", "D7", "Cm6", "D7", "Cm6", "D7"]
 ROOT = {"Gm": ("g2", "d2"), "D7": ("d2", "a1"), "D": ("d2", "a1"),
         "Cm": ("c2", "g1"), "Cm6": ("c2", "g1")}
 CHORD = {"Gm": "g3 bb3 d4", "D7": "f#3 a3 c4", "D": "f#3 a3 d4",
@@ -127,7 +128,7 @@ mn.pedal("bar")
 vn = s.section("VIOLON")
 vn.voice("rh").bars(
     "!p [a4 eb5]h.&^ | [a4 eb5]q& [a4 eb5]q& rq | [a4 eb5]h.&^ |"
-    " rq {d5 eb5 en5 f5 f#5 g5}q a5q | !mf [a5 eb6]h.&^ | rh. | rh. |")
+    " rq slur {d5 eb5 en5 f5 f#5 g5}q a5q%m endslur | !mf [a5 eb6]h.&^ | rh. | rh. |")
 vn.voice("lh").bars(
     "!pp [g1 d2]h. | rh. | [g1 d2]h. | rh. | [d1 a1]h. |"
     " !p " + waltz("g2", CHORD["Gm"]) + " | " + waltz("d2", CHORD["Gm"]) + " |")
@@ -138,14 +139,14 @@ s.tempo_change("VIOLON", 6, 126)
 v1 = s.section("VALSE1")
 v1.voice("rh").bars(join(
     dyn([stacc(m) for m in T1], {0: "!p", 8: "cresc", 12: "!mf"})
-    + dyn([stacc(m) for m in CHATTER], {0: "!mp", 4: "cresc", 7: "!f"})
+    + dyn([stacc(m) for m in CHATTER], {0: "!mp", 5: "cresc", 9: "!f"})
     + dyn([double(stacc(m), 7) for m in T1],
           {0: "!f", 8: "cresc", 12: "!ff"})))
 v1.voice("lh").bars(join(
     dyn([waltz(bass_of(h, i), CHORD[h]) for i, h in enumerate(H1)],
         {0: "!p", 8: "cresc", 12: "!mf"})
     + dyn([waltz(bass_of(h, i), CHORD[h]) for i, h in enumerate(HC)],
-          {0: "!mp", 4: "cresc", 7: "!f"})
+          {0: "!mp", 5: "cresc", 9: "!f"})
     + dyn([waltz(octave_bass(bass_of(h, i)), CHORD[h], "'>")
            for i, h in enumerate(H1)], {0: "!f", 8: "cresc", 12: "!ff"})))
 s.tempo_change("VALSE1", 1, 126)
@@ -211,11 +212,20 @@ W2.update({"Cm": ("c2", "g3 c4 eb4"), "Gm/Bb": ("bb1", "g3 bb3 d4"),
            "Dm/F": ("f1", "f3 a3 d4"), "Cm/Eb": ("eb2", "g3 c4 eb4")})
 HB2 = ["Cm", "Gm/Bb", "Fm/Ab", "D7/F#", "Gm", "Dm/F", "Cm/Eb", "F7"]
 v2 = s.section("VALSE2", key="Bb")
+t2_slurred = list(T2)
+t2_slurred[0] = "slur " + t2_slurred[0]
+t2_slurred[5] = "g5h%t eb5q"
+t2_slurred[7] = t2_slurred[7] + " endslur"
+t2_slurred[8] = "slur " + t2_slurred[8]
+t2_slurred[15] = t2_slurred[15] + " endslur"
+b2_slurred = list(B2)
+b2_slurred[0] = "slur " + b2_slurred[0]
+b2_slurred[7] = b2_slurred[7] + " endslur"
 sung = v2.voice("rh")
-sung.bars(join(dyn(T2, {0: "!mf", 4: "dim", 5: "!mp", 8: "cresc",
-                        12: "!f", 14: "dim", 15: "!p"})
-               + dyn(B2, {0: "!mp", 2: "cresc", 4: "!mf", 6: "dim",
-                          7: "!p"})))
+sung.bars(join(dyn(t2_slurred, {0: "!mf", 4: "dim", 5: "!mp", 8: "cresc",
+                                12: "!f", 14: "dim", 15: "!p"})
+               + dyn(b2_slurred, {0: "!mp", 2: "cresc", 4: "!mf", 6: "dim",
+                                  7: "!p"})))
 sung.bars("!pp")
 sung.harmony(" ".join(h.split("/")[0] for h in H2), octave=5,
              pattern="0 1 2 3 2 1", unit=0.25)
@@ -225,7 +235,7 @@ v2.voice("tenor").bars(join(["rh."] * 24 + dyn(
 v2.voice("lh").bars(join(
     dyn([waltz(b, c, "") for b, c in (W2[h] for h in H2 + HB2)], {0: "!p"})
     + dyn([octave_bass(W2[h][0], "Bb") + "h." for h in H2], {0: "!p"})))
-v2.pedal(1)
+v2.pedal(1, depth=64)
 v2.rubato(0.05, phrase=4, shape="cradle")
 s.tempo_change("VALSE2", 1, 112)
 s.ritardando("VALSE2", 39, 41, 90)
@@ -275,7 +285,7 @@ lg.voice("chant").bars(
 lg.voice("bell", vel=24).bars("!ppp " + join(["d6q' rh"] * 16))
 lg.voice("bass").bars("!pp " + lament_bass + " cresc " + lament_bass_d
                       + " !mf")
-lg.pedal("bar")
+lg.pedal("bar", depth=72)
 lg.soft()
 lg.rubato(0.04, phrase=2, shape="cradle")
 s.tempo_change("LUGUBRE", 1, 50)
@@ -350,13 +360,13 @@ waltz_lh = [waltz(octave_bass(bass_of(h, i)), CHORD[h], "'>")
 rp.voice("rh").bars(
     "!ff " + harmonize(join(transpose(m, 12, key=KEY) for m in T1),
                        " ".join(H1), key=KEY, voices=4, bass=join(waltz_lh))
-    + " " + join(dyn([double(stacc(m), 7) for m in CHATTER],
-                     {0: "!f", 4: "cresc", 7: "!fff"})))
+    + " " + join(dyn([double(stacc(m.replace("%m", "")), 7) for m in CHATTER],
+                     {0: "!f", 5: "cresc", 9: "!fff"})))
 rp.voice("lh").bars(join(
     dyn(waltz_lh, {0: "!ff"})
     + dyn([waltz(octave_bass(bass_of(h, i)), CHORD[h], "'>")
-           for i, h in enumerate(HC)], {0: "!f", 4: "cresc", 7: "!fff"})))
-rp.pedal(0.5)
+           for i, h in enumerate(HC)], {0: "!f", 5: "cresc", 9: "!fff"})))
+rp.pedal(0.5, depth=76)
 s.tempo_change("REPRISE1", 1, 144)
 
 
@@ -441,20 +451,20 @@ pr.voice("lh").bars(join(dyn(
 pr.pedal(1)
 s.tempo_change("PRESTO", 1, 168)
 
-# ── AUBE: the cock crows and the dead scatter ──
+# ── AUBE: the cock crows and the dead scatter (13-bar asymmetrical coda) ──
 ab = s.section("AUBE")
 ab.voice("rh").bars(
-    "!p rh +f#6 g6e. d6s | g6q' rh | !pp rq d5q' d5q' | g5q' rh |"
-    " rq f#4q' rq | g4q' rh | !ppp " + join(T2G_MINOR[:4])
-    + " [a4 eb5]h.&^ | rh. |")
+    "!p rh +f#6 g6e. d6s // g4h. | g6q' rh | !pp rq d5q' d5q' | g5q' rh |"
+    " rq f#4q' rq | g4q' rh | !ppp slur " + join(T2G_MINOR[:4])[:-2] + " endslur |"
+    " [a4 eb5]h.&^ | rh. | [d4 bb4]h.^ |")
 ab.voice("lh").bars(
-    "!pp ped [d2 a2]h.~ | [d2 a2]h. | lift [g2 d3]q' rh | [c3 eb3]q' rh |"
-    " [d2 a2]q' rh | [g2 d3]q' rh | ped [g2 d3 bb3]h. | ped [eb2 bb2 g3]h. |"
-    " ped [c2 g2 en3]h. | ped [c2 g2 eb3]h. | ped [d2 a2]h.^ |"
-    " lift [g1 d2 g2]q' rh^ |")
+    "!pp halfped [d2 a2]h.~ | [d2 a2]h. | lift [g2 d3]q' rh | [c3 eb3]q' rh |"
+    " [d2 a2]q' rh | [g2 d3]q' rh | halfped [g2 d3 bb3]h. | halfped [eb2 bb2 g3]h. |"
+    " halfped [c2 g2 en3]h. | halfped [c2 g2 eb3]h. | halfped [d2 a2]h.^ |"
+    " lift [g1 d2 g2]q' rh | halfped [g1 d2]h.^ |")
 ab.soft()
 s.tempo_change("AUBE", 1, 54)
-s.ritardando("AUBE", 7, 11, 44)
+s.ritardando("AUBE", 7, 13, 42)
 
 s.arrange("MINUIT VIOLON VALSE1 OS TIERCES BASSE VALSE2 SPECTRES LUGUBRE DIES"
           " FUGATO CADENZA REPRISE1 REPRISE2 CLIMAX PRESTO AUBE")

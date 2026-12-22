@@ -84,11 +84,13 @@ I = s.section("INTRO")
 I.voice("rh").bars(
     "!ff [bb4 bb5]e' [bb4 bb5]e' [bb4 bb5]e' [bn4 bn5]e' |"
     " [c5 c6]e' [c#5 c#6]e' [dn5 dn6]e' [eb5 eb6]e' |"
-    " [f5 f6]q> [bb4 bb5]q> | [bb4 dn5 f5 ab5 bb5]q> rq |")
+    " [f5 f6]q> [bb4 bb5]q> | [bb4 dn5 f5 ab5]e' re [bb4 dn5 f5 ab5]q> |"
+    " [bb4 dn5 f5 ab5 bb5]q> rq |")
 I.voice("lh").bars(
     "!ff [bb1 bb2]e' [bb1 bb2]e' [bb1 bb2]e' [bn1 bn2]e' |"
     " [c2 c3]e' [c#2 c#3]e' [dn2 dn3]e' [eb2 eb3]e' |"
-    " [f1 f2]q> [bb1 bb2]q> | [bb1 bb2]q> rq |")
+    " [f1 f2]q> [bb1 bb2]q> | [f1 f2]e' re [bb1 bb2]q> |"
+    " [bb1 bb2]q> rq |")
 
 # ── FIRST STRAIN ──
 STRAIN = ["eb5e. f5s g5e bb5e", "eb6q bb5q", "ab5e. g5s f5e ab5e", "dn6q bb5q",
@@ -180,17 +182,32 @@ TRIO_OOM = {"Ab": ("ab1", "eb2", "ab3 c4 eb4"), "Eb7": ("eb2", "bb1", "g3 bb3 db
 PICCOLO = "3 4 5 6 5 4 3 4"
 
 T = s.section("TRIO", key="Ab")
-T.voice("melody").bars(join(dyn([voiced(m, lambda p, d: [p], "_")
-                                 for m in TRIO],
+trio_mel = [voiced(m, lambda p, d: [p], "_") for m in TRIO]
+trio_mel[0] = "slur " + trio_mel[0]
+trio_mel[7] = trio_mel[7] + " endslur"
+trio_mel[8] = "slur " + trio_mel[8]
+trio_mel[9] = "gb5h%m"
+trio_mel[15] = trio_mel[15] + " endslur"
+trio_mel[16] = "slur " + trio_mel[16]
+trio_mel[17] = "ab5h%m"
+trio_mel[23] = trio_mel[23] + " endslur"
+trio_mel[24] = "slur " + trio_mel[24]
+trio_mel[31] = trio_mel[31] + " endslur"
+T.voice("melody").bars(join(dyn(trio_mel,
                                 {0: "!mf", 16: "cresc", 21: "!f", 24: "dim",
                                  31: "!mf"})))
-T.voice("lh").bars("!p " + join([oompah(*TRIO_OOM[h]) for h in HARM]))
+trio_lh_bars = [
+    (f"{TRIO_OOM[h][0]}q [{TRIO_OOM[h][2]}]e' {TRIO_OOM[h][1]}e"
+     if idx_b % 4 == 3 else oompah(*TRIO_OOM[h]))
+    for idx_b, h in enumerate(HARM)
+]
+T.voice("lh").bars("!p " + join(trio_lh_bars))
 picc = T.voice("piccolo", vel=34)
 picc.bars("(rh |)*16")
 picc.harmony(H2, octave=5, pattern=PICCOLO, unit=0.25)
+T.pedal("bar", depth=64)
 s.tempo_change("TRIO", 1, 104)
 
-# ── BREAK: the dogfight ──
 K = s.section("BREAK")
 run_up = chromatic(36, 16, 1, "s")               # C2 upward, octaves above
 run_down = chromatic(80, 16, -1, "s")            # A-flat 5 downward
@@ -204,17 +221,19 @@ K.voice("rh").bars(join([
     "[bn4 dn5 f5 ab5]q> [c5 eb5 g5 c6]q>",
     " ".join(run_down[:8]), " ".join(run_down[8:]),
     fm[0], fm[0], db[0], db[0], "cresc " + bbm[0], eb7[0],
+    "!ff eb6h%",
     "!fff [db6 eb6 g6 bb6 db7]h^&", "!f " + cadenza]))
 K.voice("lh").bars(join([
     "!ff " + " ".join(run_up[:8]), " ".join(run_up[8:]),
     "[c1 c2]q> [c1 c2]q>", "[f1 f2]q> [f1 f2]q>",
     fm[1], fm[1], db[1], db[1], "cresc " + bbm[1], eb7[1],
+    "!ff [eb1 eb2]q> rq",
     "!fff [eb1 eb2 bb2]h^", "rh"]))
 s.tempo_change("BREAK", 1, 116)
-s.tempo_change("BREAK", 12, 84)
+s.tempo_change("BREAK", 13, 84)
 K.variant("BREAK2", vel_scale=1.08)
 s.tempo_change("BREAK2", 1, 120)
-s.tempo_change("BREAK2", 12, 84)
+s.tempo_change("BREAK2", 13, 84)
 
 # ── GRANDIOSO: the trio in chords, the piccolo above ──
 G = s.section("GRANDIOSO", key="Ab")
@@ -227,7 +246,7 @@ G.voice("lh").bars("!ff " + join([f"{octv(TRIO_OOM[h][0])}q> "
 gp = G.voice("piccolo", vel=46)
 gp.bars("(rh |)*16")
 gp.harmony(H2, octave=5, pattern=PICCOLO, unit=0.25)
-G.pedal("bar")
+G.pedal("half", depth=72)
 s.tempo_change("GRANDIOSO", 1, 108)
 
 # ── GRANDIOSO 2: fff, the countermelody in the bass ──
@@ -254,12 +273,12 @@ s.ritardando("GRANDIOSO2", 31, 33, 92)
 C = s.section("CODA", key="Ab")
 C.voice("rh").bars(
     "!ff [ab4 c5 eb5 ab5]q>' rq | [g4 bb4 db5 eb5 g5]q>' rq |"
-    " [ab4 c5 eb5 ab5 c6]q> [ab4 c5 eb5 ab5 c6]q> |"
+    " [ab4 c5 eb5 ab5 c6]q> [ab4 c5 eb5 ab5 c6]q> // eb4e f4e gb4e g4e |"
     " !fff [ab4 c5 eb5 ab5 c6 eb6 ab6]q>& rq | re [ab3 ab4 c5 eb5 ab5]e>' rq |")
 C.voice("lh").bars(
     "!ff [ab1 ab2]q>' rq | [eb1 eb2]q>' rq | [ab1 ab2]q> [ab1 ab2]q> |"
     " !fff [ab1 eb2 ab2]q> rq | re [ab1 ab2]e>' rq |")
-C.pedal(1)
+C.pedal(1, depth=80)
 s.tempo_change("CODA", 1, 112)
 
 s.arrange("INTRO FIRST FIRST2 SECOND SECOND2 TRIO BREAK GRANDIOSO BREAK2"

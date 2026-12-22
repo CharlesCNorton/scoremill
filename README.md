@@ -108,7 +108,7 @@ strains need no string-joining helpers.
 
 | Element | Syntax | Notes |
 |---|---|---|
-| Pitch | `c d e f g a b` + `# b n` + octave | octave is sticky per voice; key signature applies (`key="F"` makes `b` mean B-flat, `bn` natural); minor keys (`Am`, `Dm`, ...) supported |
+| Pitch | `c d e f g a b` + `# b n ## bb` + octave + optional cents (`c4+50c`, `e4-14c`) | sticky octave; all 15 major and 15 minor key signatures (`C#`..`Cb`) supported; per-note cent offsets in `-200c..+200c` rotate across spare MPE channels automatically so chords like `[c4 e4-14c g4+2c]h` sound true polyphonic just intonation or quarter-tones |
 | Duration | trailing `w h q e s t x` (whole to sixty-fourth), up to two dots (`q.`, `q..`) | sticky; `r` = rest |
 | Repeat | `c4e*4`, `(c4e d4e)*3`, `(c4w \|)*8` | writes a token or a group out N times; a group may hold barlines |
 | Chord | `[c4 e g]h` | shared duration |
@@ -118,6 +118,7 @@ strains need no string-joining helpers.
 | Split voice | `g5h f5h // c5q b4q a4q g4q \|` | inline multi-voice polyphony within a bar; each branch is bar-checked, linted, merged onto one MIDI track, and engraved with `\voiceOne` / `\voiceTwo` |
 | Marks | `>` accent · `'` staccato · `_` legato · `^` fermata · `&` roll · `%` trill · `%m` upper mordent · `%w` lower mordent · `%t` turn | after the duration; `#`, `b`, and `n` after an ornament alter its neighbor (`%b`, `%m#`); a fermata stretches time by `Song(fermata=)` |
 | Slur | `slur ... endslur` | connects the enclosed phrase legato and engraves phrasing slurs in LilyPond and MusicXML |
+| Staff & Ottava | `8va`, `8vb`, `15ma`, `15mb`, `loco`, `staff:up`, `staff:down` | ottava brackets (`\ottava`, `<octave-shift>`, or `auto_ottava=True`) and grand-staff hand switching (`\change Staff`, `<staff>`) |
 | Pedal | `ped`, `halfped`, `lift` | `ped` presses CC64=127, `halfped` sets half-damper CC64=64 (`section.pedal(..., depth=64)` per section), `lift` releases |
 | Controllers | `cc:11:96`, `mod:64`, `expr:100`, `bright:80`, `bend:+50`, `touch:70` | inline CCs, `+-200`-cent pitch bends, and aftertouch; smooth sweeps via `voice.cc_ramp()` and `voice.bend_ramp()` |
 | Dynamics | `!ppp !pp !p !mp !mf !f !ff !fff`, `cresc`, `dim` | sticky; cresc/dim interpolate to the next mark, which must exist (validated), and keep accents |
@@ -443,12 +444,16 @@ sounding `gate` preserved, so `to_lilypond()` engraves the imported song
 cleanly and saving the song again gives back the file's notes to the
 grid and its tempo map.
 
-## Engraving
+## Engraving, Decompilation, and Audio Synthesis
 
 ```python
-s.to_lilypond("piece.ly")       # then: lilypond piece.ly
-s.to_musicxml("piece.musicxml") # or compressed "piece.mxl" for Dorico/MuseScore
+s.to_lilypond("piece.ly", auto_ottava=True)       # then: lilypond piece.ly
+s.to_musicxml("piece.mxl", auto_ottava=True)      # MusicXML 4.0 (.musicxml / .mxl)
 back = Song.from_musicxml("piece.mxl")
+nota = back.to_notation()                         # editable text notation per section/voice
+script = back.to_script()                         # standalone runnable Python script
+s.to_wav("piece.wav")                             # stereo 16-bit PCM WAV (zero external deps)
+metrics = s.audio_report()                        # peak/RMS dBFS, dynamic range, centroid, clipping
 rn = s.roman_numerals(per="bar")
 ```
 
@@ -456,6 +461,26 @@ rn = s.roman_numerals(per="bar")
 solo-piano scores onto a two-staff `PianoStaff` (`piano=False` for one
 staff per voice role), while `to_musicxml()` and `Song.from_musicxml()`
 round-trip MusicXML 4.0 (`.musicxml`, `.xml`, and compressed `.mxl`).
+Orchestral and vocal works use `section.voice(..., transpose=-2)` (concert
+pitch internally for `lint()`, `chords()`, MIDI, and WAV; transposed
+written key and pitch with `\transposition` in LilyPond and `<transpose>`
+in MusicXML), `song.staff_group(name, roles, bracket="bracket"|"brace"|"choir"|"grand")`,
+`section.repeat(times=2, endings=["E1", "E2"])` (expanded in playback,
+engraved as `\repeat volta` / `\alternative` and `<repeat>` / `<ending>`),
+and `voice.lyrics("Ky - ri - e _")` (`\addlyrics` and `<lyric>`).
+
+`s.to_notation()` (`voice.to_notation()`) and `s.to_script()` close the
+bidirectional loop from imported MIDI or MusicXML back into compact,
+bar-checked scoremill notation and runnable Python scripts. `s.to_wav()`
+and `s.audio_report()` synthesize stereo 16-bit PCM audio directly in
+Python (with MPE microtonality, half-pedaling, una corda, tempo maps, and
+percussion, or optional `soundfont="path.sf2"` via `fluidsynth`) and
+compute acoustic verification metrics (`peak_dbfs`, `rms_dbfs`,
+`crest_factor_db`, `dynamic_range_db`, `clipping_samples`,
+`silence_ratio`, `spectral_centroid_hz`). The `scoremill` CLI exposes
+`--decompile FILE [--script]`, `--wav IN OUT.wav`, `--audio-report FILE`,
+`--report FILE`, `--musicxml IN [OUT]`, and `--lilypond IN [OUT]`.
+
 `s.roman_numerals()` (`s.chords(functional=True)`) adds Roman-numeral
 functional labels (`T`, `PD`, `D`, `sec-D`), secondary dominants,
 modal mixture, non-tertian `cluster`/`quartal` labels, and Viterbi
@@ -634,8 +659,12 @@ the raw event stream, the chord analysis (`harmony_analysis`), or
 Roman-numeral functional analysis (`functional_harmony`). `analyze_midi`
 and `analyze_musicxml` read existing MIDI or MusicXML/MXL
 files and return their report, chords, Roman numerals, and optional motif
-matches. `play_song` and `stop_playback` audition a spec on a local MIDI
-output or an authenticated remote forwarder. `transform`, `harmonize_melody`,
+matches; `decompile_midi`, `decompile_musicxml`, `to_notation`, and
+`to_script` decompile files or specs into editable scoremill notation and
+Python scripts; and `render_wav` and `audio_check` synthesize `.wav`
+files and return acoustic metrics. `play_song` and `stop_playback`
+audition a spec on a local MIDI output or an authenticated remote
+forwarder. `transform`, `harmonize_melody`,
 `same_shape`, `chords`, `scale`, `note_pitch`, `note_name`,
 `chord_tone_below`, and `cheatsheet` cover the motif transforms and
 query helpers. A `CompositionError` comes back as `{"error": ...}`, as

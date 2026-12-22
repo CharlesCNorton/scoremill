@@ -59,11 +59,12 @@ L.voice("rh").bars(
     " [e4 e5]h.^ rq |"
     " !mf " + HUNGARIAN_UP + " !f [a5 c6 e6 a6]h&^ |"
     " !p (e5t f5t)*8 cresc (e5t f5t)*8 |"
-    " !f [e5 g#5 b5 e6]h.&^ rq |")
+    " !f [e5 g#5 b5 e6]h.&^ rq |"
+    " !pp (e5t d#5t)*8 (e5t f5t)*8 |")
 L.voice("lh").bars(
     "!f [a1 a2]w | [e1 e2]h.^ rq | rh [a1 e2 a2]h^ | !p [e1 e2]w |"
-    " !f [e1 e2 b2]h.^ rq |")
-L.pedal("bar")
+    " !f [e1 e2 b2]h.^ rq | !pp [e2 b2]w^ |")
+L.pedal("bar", depth=76)
 s.tempo_change("LENTO", 1, 52)
 
 # ── LASSAN ──
@@ -94,12 +95,25 @@ def filled(frag, h):
 
 
 LA = s.section("LASSAN")
-LA.voice("rh").bars(join(dyn([filled(v, h) for v, h in zip(V, VH)],
+la_bars = [filled(v, h) for v, h in zip(V, VH)]
+la_bars[0] = "slur " + la_bars[0]
+la_bars[3] = la_bars[3] + " endslur"
+la_bars[4] = "slur " + la_bars[4]
+la_bars[7] = la_bars[7].replace(" rq rh", " endslur rq rh")
+la_bars[8] = "slur " + la_bars[8]
+la_bars[11] = la_bars[11] + " endslur"
+la_bars[12] = "slur " + la_bars[12]
+la_bars[15] = la_bars[15].replace(" rq", " endslur rq")
+LA.voice("rh").bars(join(dyn(la_bars,
                              {0: "!mf", 4: "cresc", 5: "!f", 6: "dim",
                               7: "!mp", 8: "!mf", 10: "cresc", 12: "!ff",
                               14: "dim", 15: "!mf"})))
-LA.voice("lh").bars("!mp " + join([verbunkos(h) for h in VH]))
-LA.pedal("half")
+LA.voice("lh").bars("!mp " + join([
+    (f"{BASS[h][0]}h [{BASS[h][1]}]q [{BASS[h][1]}]q" if idx_v % 4 == 3
+     else verbunkos(h))
+    for idx_v, h in enumerate(VH)
+]))
+LA.pedal("half", depth=68)
 LA.rubato(0.05, phrase=2, shape="cradle")
 s.tempo_change("LASSAN", 1, 66)
 s.ritardando("LASSAN", 15, 17, 54)
@@ -117,7 +131,7 @@ L2.voice("tenor").bars(join(dyn(
      for v in V], {0: "!f", 6: "dim", 7: "!mf", 8: "cresc", 12: "!ff",
                    14: "dim", 15: "!mf"})))
 L2.voice("bass").bars("!p " + join([BASS[h][0] + "w" for h in VH]))
-L2.pedal(1)
+L2.pedal(1, depth=64)
 L2.rubato(0.05, phrase=2, shape="cradle")
 s.tempo_change("LASSAN2", 1, 64)
 s.ritardando("LASSAN2", 15, 17, 50)
@@ -166,17 +180,18 @@ F2.voice("lh").bars("!f " + join(
     [f"([{CIMB_BASS[h][0]}]s [{CIMB_BASS[h][1]}]s)*4" for h in FH]))
 s.tempo_change("FRISKA2", 1, 144)
 
-# ── REMINISCENCE: the lassan remembered, in the major ──
+# ── REMINISCENCE: the lassan remembered, in the major (9-bar expansion) ──
 RM = s.section("REMINISCENCE", key="A")
 RM.voice("song").bars(
-    "!pp a5q. c#6e e6q. d#6e | e6e. f#6s e6e. dn6s c#6q b5q |"
-    " c#6q. b5e a5q. g#5e | a5e. b5s c#6e. dn6s f#6h |"
-    " e6q. f#6e g#6q. a6e | b6e. a6s g#6e. f#6s e6h |"
-    " a5e c#6e e6e a6e a6q. g#6e | a6w^ |")
+    "!pp slur a5q. c#6e e6q. d#6e | e6e. f#6s e6e. dn6s c#6q b5q |"
+    " c#6q. b5e a5q. g#5e | a5e. b5s c#6e. dn6s f#6h%t endslur |"
+    " slur e6q. f#6e g#6q. a6e | b6e. a6s g#6e. f#6s e6h%m |"
+    " a5e c#6e e6e a6e a6q. g#6e | a6w endslur |"
+    " [a5 c#6 e6]h [g#5 b5 e6]h^ // c#5h d5h |")
 harp = RM.voice("harp", vel=26)
-harp.harmony("A E7 A D A/E E7 A A", octave=2, pattern="0 2 3 4 5 4 3 2",
+harp.harmony("A E7 A D A/E E7 A A E7", octave=2, pattern="0 2 3 4 5 4 3 2",
              unit=0.5)
-RM.pedal("bar")
+RM.pedal("half", depth=68)
 RM.soft()
 RM.rubato(0.06, phrase=2, shape="cradle")
 s.tempo_change("REMINISCENCE", 1, 58)
@@ -210,13 +225,13 @@ C.voice("rh").bars(
     "!fff " + " ".join(up[:8]) + " | " + " ".join(up[8:]) + " |"
     " ([a4 c#5 e5 a5]e> [a4 c#5 e5 a5]e> [e4 g#4 b4 e5]e> [e4 g#4 b4 e5]e> |)*2"
     " [a4 c#5 e5 a5 c#6]q> [e4 g#4 b4 dn5 e5]q> |"
-    " [a4 c#5 e5 a5 c#6 e6 a6]q>& rq | re [a5 c#6 e6 a6]e>' rq |"
+    " [a4 c#5 e5 a5 c#6 e6 a6]q>& rq | re [a5 c#6 e6 a6]e>' rq | rh^ |"
     " [a3 e4 a4 c#5 e5 a5]q>& rq |")
 C.voice("lh").bars(
     "!fff " + " ".join(down[:8]) + " | " + " ".join(down[8:]) + " |"
     " ([a1 a2]e [a1 a2]e [e1 e2]e [e1 e2]e |)*2 [a1 a2]q [e1 e2]q |"
-    " [a0 a1 e2 a2]q> rq | [a1 a2]e>' re rq | [a0 a1]q> rq |")
-C.pedal(1)
+    " [a0 a1 e2 a2]q> rq | [a1 a2]e>' re rq | rh^ | [a0 a1]q> rq |")
+C.pedal(1, depth=80)
 s.tempo_change("CODA", 1, 176)
 s.tempo_change("CODA", 3, 150)
 

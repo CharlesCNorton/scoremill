@@ -77,15 +77,18 @@ s = Song(tempo=104, time="4/4", key="Am", humanize=1, expressive=True,
          title="Sonata in B-flat minor, first movement",
          composer="after Rachmaninoff")
 
-# ── CASCADE ──
+# ── CASCADE (3-bar agitated opening) ──
 cascade = " ".join(nm(p) + "t" for p in
                    (100, 96, 93, 88, 84, 81, 76, 72, 69, 64, 60, 57, 52, 48,
                     45, 40))
 K = s.section("CASCADE")
-K.voice("rh").bars("!ff " + cascade + " rh | [e4 a4 c5 e5]q> [e4 a4 c5 e5]q>"
-                   " [e4 g#4 b4 e5]h> |")
-K.voice("lh").bars("!ff rh [a0 a1 e2 a2]h> | [a1 a2]q [a1 a2]q [e1 e2]h |")
-K.pedal("half")
+K.voice("rh").bars(
+    "!ff " + cascade + " rh | [e4 a4 c5 e5]q> [e4 a4 c5 e5]q>"
+    " [e4 g#4 b4 e5]h> | !f rq [e4 a4 c5]q> [d#4 a4 b4]h> // c4w |")
+K.voice("lh").bars(
+    "!ff rh [a0 a1 e2 a2]h> | [a1 a2]q [a1 a2]q [e1 e2]h |"
+    " !f [a0 a1]h [e1 e2]h |")
+K.pedal("half", depth=76)
 
 # ── FIRST THEME ──
 A1 = s.section("T1")
@@ -94,9 +97,12 @@ A1.voice("rh").bars(
     dynamics={1: "!f", 3: "cresc", 5: "!ff", 7: "dim", 8: "!f",
               11: "cresc", 13: "!ff", 15: "dim", 16: "!mf"},
 )
-A1.voice("lh", vel=58).harmony(" ".join(T1H), slots="half", octave=2,
-                               pattern=ARP, unit=1 / 3)
-A1.pedal("half")
+a1_lh = A1.voice("lh", vel=58)
+a1_lh.harmony(" ".join(T1H[:16]), slots="half", octave=2,
+              pattern=ARP, unit=1 / 3)
+a1_lh.harmony(" ".join(T1H[16:]), slots="half", octave=2,
+              pattern="0 2 4 5 4 2", unit=1 / 3)
+A1.pedal("half", depth=76)
 A1.rubato(0.03, phrase=2, shape="arch")
 
 # ── BELLS: toward the relative major ──
@@ -114,28 +120,45 @@ s.ritardando("BELLS", 3, 5, 76)
 
 # ── SECOND THEME, C major ──
 S2 = s.section("T2", key="C")
-S2.voice("song").bars(T2, dynamics={
+t2_phrased = list(T2)
+t2_phrased[0] = "slur " + t2_phrased[0]
+t2_phrased[3] = t2_phrased[3] + " endslur"
+t2_phrased[4] = "slur " + t2_phrased[4]
+t2_phrased[7] = t2_phrased[7] + " endslur"
+t2_phrased[8] = "slur " + t2_phrased[8]
+t2_phrased[9] = "a5q. g5e f5q.%t ab5e"
+t2_phrased[11] = t2_phrased[11] + " endslur"
+t2_phrased[12] = "slur " + t2_phrased[12]
+t2_phrased[15] = t2_phrased[15] + " endslur"
+S2.voice("song").bars(t2_phrased, dynamics={
     1: "!p", 9: "cresc", 12: "!mf", 13: "dim", 16: "!p",
 })
-S2.voice("alto").bars(["rw"] * 8 + ALTO, dynamics={9: "!pp"})
-S2.voice("lh", vel=32).harmony(" ".join(T2H), slots="half", octave=2,
-                               pattern=ARP, unit=1 / 3)
-S2.pedal("half")
+alto_phrased = list(ALTO)
+alto_phrased[0] = "slur " + alto_phrased[0]
+alto_phrased[-1] = alto_phrased[-1] + " endslur"
+S2.voice("alto").bars(["rw"] * 8 + alto_phrased, dynamics={9: "!pp"})
+s2_lh = S2.voice("lh", vel=32)
+s2_lh.harmony(" ".join(T2H[:16]), slots="half", octave=2,
+              pattern=ARP, unit=1 / 3)
+s2_lh.harmony(" ".join(T2H[16:]), slots="half", octave=2,
+              pattern="0 1 3 4 3 1", unit=1 / 3)
+S2.pedal("half", depth=68)
 S2.rubato(0.05, phrase=2, shape="cradle")
 s.tempo_change("T2", 1, 66)
 s.ritardando("T2", 15, 17, 52)
 
-# ── CLOSING: bells, the first theme murmuring below ──
+# ── CLOSING: bells, the first theme murmuring below (9-bar expansion) ──
 CL = s.section("CLOSING", key="C")
 CL.voice("rh").bars(
     "!pp [e5 g5 c6]w& | [e5 a5 c6]h [dn5 g#5 bn5]h | [e5 g5 c6]w& |"
     " [c5 f5 a5]h [bn4 e5 g#5]h | [c5 e5 a5]w& | [c5 e5 g5]h [bn4 dn5 g5]h |"
-    " [c5 e5 g5 c6]w& | !ppp [c5 e5 g5 c6]w^ |")
+    " [c5 e5 g5 c6]w& | !ppp [c5 e5 g5 c6]w |"
+    " [e5 g5 c6]w^ // slur g4h. f4q endslur |")
 CL.voice("lh").bars(
     "!p [a2 a3]q. [g#2 g#3]e [g2 g3]q [f#2 f#3]q | [f2 f3]h [e2 e3]h |"
     " [a2 a3]q. [g#2 g#3]e [g2 g3]q [f#2 f#3]q | [f2 f3]h [e2 e3]h |"
-    " !pp [a1 a2]w | [g1 g2]w | [c2 c3]w | !ppp [c1 c2]w^ |")
-CL.pedal("half")
+    " !pp [a1 a2]w | [g1 g2]w | [c2 c3]w | !ppp [c1 c2]w | [c1 g1 c2]w^ |")
+CL.pedal("half", depth=64)
 CL.soft()
 s.tempo_change("CLOSING", 1, 60)
 s.ritardando("CLOSING", 5, 9, 44)
@@ -195,7 +218,7 @@ R2.voice("alto").bars(["rw"] * 8 + [transpose(a, -3, key="C") for a in ALTO],
                       dynamics={9: "!mf"})
 R2.voice("lh", vel=54).harmony(" ".join(T2H_A), slots="half", octave=2,
                                pattern="0 1 2 3 2 1", unit=1 / 3)
-R2.pedal("half")
+R2.pedal("half", depth=72)
 R2.rubato(0.04, phrase=2, shape="cradle")
 s.tempo_change("RECAP2", 1, 72)
 s.ritardando("RECAP2", 15, 17, 56)
